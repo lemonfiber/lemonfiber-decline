@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:f6917a66b84c16bca67dea67758a0b37b0673715b2915c438fbcfc219cecc355",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:874ede77bf265d8393e5cee34515de1374620d4fcfdcfb4cb74c0b8439650f8d",
   "note": "The key the service holds, answered by its SHA-256 alone, and the certificates it accepts.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/held", "accept": "application/json"},
   "response": {
