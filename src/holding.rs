@@ -54,11 +54,23 @@ impl Holding {
 
     /// What `file` holds, none where it is not there, or why it cannot be read.
     async fn kept(&self, file: File) -> Result<Option<String>, Failure> {
-        match tokio::fs::read_to_string(self.config.join(file.name())).await {
-            Ok(text) => Ok(Some(text)),
-            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(unreadable(file)),
-        }
+        kept_in(&self.config, file.name())
+            .await
+            .map_err(|_| unreadable(file))
+    }
+}
+
+/// What the file `name` in `config` holds, none where it is not there, or why it cannot
+/// be read: a file that is there and cannot be read is never taken for one that is not.
+///
+/// # Errors
+///
+/// Why a file that is there could not be read.
+pub(crate) async fn kept_in(config: &Path, name: &str) -> std::io::Result<Option<String>> {
+    match tokio::fs::read_to_string(config.join(name)).await {
+        Ok(text) => Ok(Some(text)),
+        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -152,6 +164,51 @@ pub(crate) async fn replaced(config: &Path, name: &str, text: &str) -> std::io::
     })
     .await
     .map_err(std::io::Error::other)?
+}
+
+/// What a record that could not be read is moved aside as: its own name, this, and when.
+pub(crate) const SET_ASIDE: &str = "unreadable";
+
+/// Move the record `name` in `config` aside, under its name, [`SET_ASIDE`] and `at`, so a
+/// fresh record can be started without losing what it held. A name already taken is
+/// never written over: the next free one is used. Nothing here deletes a record set aside.
+///
+/// # Errors
+///
+/// Why the names could not be read or the record could not be moved.
+pub(crate) async fn set_aside(config: &Path, name: &str, at: u64) -> std::io::Result<PathBuf> {
+    let config = config.to_owned();
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut aside = config.join(format!("{name}.{SET_ASIDE}-{at}"));
+        let mut again = 1_u32;
+        while aside.try_exists()? {
+            aside = config.join(format!("{name}.{SET_ASIDE}-{at}-{again}"));
+            again += 1;
+        }
+        std::fs::rename(config.join(&name), &aside)?;
+        Ok(aside)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Whether the record `name` in `config` may ever have been set aside: one is there, or
+/// the directory cannot be listed to say that none is.
+pub(crate) async fn perhaps_set_aside(config: &Path, name: &str) -> bool {
+    let prefix = format!("{name}.{SET_ASIDE}-");
+    let config = config.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::fs::read_dir(config).map_or(true, |mut entries| {
+            entries.any(|entry| {
+                entry.map_or(true, |entry| {
+                    entry.file_name().to_string_lossy().starts_with(&prefix)
+                })
+            })
+        })
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// `refusal` as the contract carries it.

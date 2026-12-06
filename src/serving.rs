@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::formats::decline::{Claimed, File, Key, Lapses, Refusals, Table};
+use crate::formats::Unreadable;
 use axum::extract::{ConnectInfo, Path as Route, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -93,7 +94,7 @@ async fn health(State(service): State<Arc<Service>>) -> Json<serde_json::Value> 
 /// The page for the invitation `token` declines.
 async fn shown(State(service): State<Arc<Service>>, Route(token): Route<String>) -> Response {
     let (table, refusals) = files(&service.settings.config).await;
-    let standing = standing(&token, now(), &table, &refusals);
+    let standing = standing(&token, now(), &table, &refusals.unwrap_or_default());
     answer(StatusCode::OK, &Said::Standing(&standing), &token)
 }
 
@@ -115,11 +116,40 @@ async fn declined(
         return answer(StatusCode::OK, &Said::Standing(&Standing::Refused), &token);
     };
 
+    let (refusals, unread) = match refusals {
+        Ok(refusals) => (refusals, None),
+        Err(unreadable) => (Refusals::default(), Some(unreadable)),
+    };
     let (standing, after) = decline(&token, at, &table, refusals, &server).await;
-    if standing == Standing::Declined && !recorded(config, File::Refusals, &after.written()).await {
+    if standing == Standing::Declined && !refusal_recorded(config, unread, &after, at).await {
         eprintln!("decline: the account was disabled and the refusal could not be recorded");
     }
     answer(StatusCode::OK, &Said::Standing(&standing), &token)
+}
+
+/// Record `refusals`, and whether they were recorded. Where the record held could not be
+/// read, it is set aside first and a fresh one started, so what it held is kept and the
+/// core reads this refusal; where it cannot be set aside, it is kept as it is and nothing
+/// is written over it.
+async fn refusal_recorded(
+    config: &Path,
+    unread: Option<Unreadable>,
+    refusals: &Refusals,
+    at: u64,
+) -> bool {
+    if let Some(unreadable) = unread {
+        match crate::holding::set_aside(config, File::Refusals.name(), at).await {
+            Ok(aside) => eprintln!(
+                "decline: {unreadable}, so it is kept as {} and a fresh record is started",
+                aside.display()
+            ),
+            Err(error) => {
+                eprintln!("decline: {unreadable}, and it could not be set aside: {error}");
+                return false;
+            }
+        }
+    }
+    recorded(config, File::Refusals, &refusals.written()).await
 }
 
 /// A page, with the headers that keep it from being framed, cached or used to load
@@ -144,19 +174,32 @@ fn answer(status: StatusCode, said: &Said<'_>, token: &str) -> Response {
     response
 }
 
-/// The core's table and the refusals recorded so far. A table not yet written holds
-/// no invitation, and a record not yet written holds no refusal; one that cannot be
-/// read is treated the same, so nothing is declined on the strength of it.
-async fn files(config: &Path) -> (Table, Refusals) {
+/// The core's table and the refusals recorded so far, or why they cannot be read. A
+/// table not yet written, or one that cannot be read, holds no invitation, so nothing
+/// is declined on the strength of it.
+async fn files(config: &Path) -> (Table, Result<Refusals, Unreadable>) {
     let table = read(config, File::Table)
         .await
         .and_then(|text| Table::read(&text).ok())
         .unwrap_or_else(|| Table::of(Claimed::Unknown, Vec::new()));
-    let refusals = read(config, File::Refusals)
-        .await
-        .and_then(|text| Refusals::read(&text).ok())
-        .unwrap_or_default();
-    (table, refusals)
+    (table, record(config, File::Refusals, Refusals::read).await)
+}
+
+/// The record `file` in `config` as `parse` reads it: what it holds, nothing where it has
+/// not been written, or why it cannot be read, whether as text or as a record.
+async fn record<T: Default>(
+    config: &Path,
+    file: File,
+    parse: fn(&str) -> Result<T, Unreadable>,
+) -> Result<T, Unreadable> {
+    match crate::holding::kept_in(config, file.name()).await {
+        Ok(Some(text)) => parse(&text),
+        Ok(None) => Ok(T::default()),
+        Err(error) => Err(Unreadable {
+            file: file.name(),
+            why: error.to_string(),
+        }),
+    }
 }
 
 /// The text of `file` in `config`, where it can be read.
@@ -196,23 +239,16 @@ pub(crate) async fn lapsing(service: Arc<Service>) {
 /// reaches nothing. Where the record of lapses cannot be read, the pass switches off
 /// every account it would take back, removes none, and keeps the record as it is:
 /// writing it afresh would lose what it held, and waiting for it would leave every lapsed
-/// invitation claimable.
+/// invitation claimable. Where the record of refusals cannot be read, or one was ever set
+/// aside, which invitations were declined is not known, and a declined one is never
+/// removed: the pass switches off and removes none, and records what it did.
 pub(crate) async fn passed(service: &Service, at: u64) -> bool {
     let _recording = service.recording.lock().await;
     let config = &service.settings.config;
-    let (table, refusals) = files(config).await;
-    let (lapses, taking) = match read(config, File::Lapses).await {
-        Some(text) => match Lapses::read(&text) {
-            Ok(lapses) => (lapses, Taking::Whole),
-            Err(unreadable) => {
-                eprintln!(
-                    "decline: lapsed invitations are switched off and none removed, because {unreadable}"
-                );
-                (Lapses::default(), Taking::SwitchingOff)
-            }
-        },
-        None => (Lapses::default(), Taking::Whole),
-    };
+    let (table, read_refusals) = files(config).await;
+    let read_lapses = record(config, File::Lapses, Lapses::read).await;
+    let refusals = read_refusals.clone().unwrap_or_default();
+    let lapses = read_lapses.clone().unwrap_or_default();
     let due = table.invitations.iter().any(|invitation| {
         !invitation.open_at(at)
             && refusals.of(&invitation.token).is_none()
@@ -227,6 +263,15 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
         );
         return true;
     };
+    let taking = match doubt(config, &read_lapses, &read_refusals).await {
+        Some(why) => {
+            eprintln!(
+                "decline: lapsed invitations are switched off and none removed, because {why}"
+            );
+            Taking::SwitchingOff
+        }
+        None => Taking::Whole,
+    };
     let after = crate::lapsing::swept(
         at,
         &table,
@@ -237,9 +282,26 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
         taking,
     )
     .await;
-    taking == Taking::SwitchingOff
+    read_lapses.is_err()
         || after == lapses
         || recorded(config, File::Lapses, &after.written()).await
+}
+
+/// Why a pass may remove no account, where it may not: a record of lapses or of refusals
+/// that cannot be read, or a record of refusals set aside, any of which leaves what was
+/// taken back or declined unknown.
+async fn doubt(
+    config: &Path,
+    lapses: &Result<Lapses, Unreadable>,
+    refusals: &Result<Refusals, Unreadable>,
+) -> Option<String> {
+    match (lapses, refusals) {
+        (Err(unreadable), _) | (_, Err(unreadable)) => Some(unreadable.to_string()),
+        _ if crate::holding::perhaps_set_aside(config, File::Refusals.name()).await => Some(
+            format!("a record of {} was set aside", File::Refusals.name()),
+        ),
+        _ => None,
+    }
 }
 
 /// The media server as `settings` name it, reached with the key and over TLS pinned to the

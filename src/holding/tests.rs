@@ -432,3 +432,39 @@ async fn the_page_is_answered_at_the_path_the_service_serves_it_under() {
         Some("/decline/{token}")
     );
 }
+
+#[tokio::test]
+async fn a_record_set_aside_twice_at_one_moment_keeps_both() {
+    let config = Config::new("set-aside");
+    let name = File::Refusals.name();
+    let _ = std::fs::write(config.0.join(name), "first");
+    let first = super::set_aside(&config.0, name, 7).await.ok();
+    let _ = std::fs::write(config.0.join(name), "second");
+    let second = super::set_aside(&config.0, name, 7).await.ok();
+
+    let held = |aside: Option<PathBuf>| aside.and_then(|path| std::fs::read_to_string(path).ok());
+    assert_ne!(first, second);
+    assert_eq!(held(first).as_deref(), Some("first"));
+    assert_eq!(held(second).as_deref(), Some("second"));
+    assert!(!config.0.join(name).exists());
+}
+
+#[tokio::test]
+async fn a_record_set_aside_is_known_to_have_been_and_none_before_it() {
+    let config = Config::new("set-aside-known");
+    let name = File::Refusals.name();
+    let _ = std::fs::write(config.0.join(name), "unreadable");
+
+    let before = super::perhaps_set_aside(&config.0, name).await;
+    let _ = super::set_aside(&config.0, name, 7).await;
+
+    assert!(!before);
+    assert!(super::perhaps_set_aside(&config.0, name).await);
+}
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_listed_may_hold_a_record_set_aside() {
+    let config = Config::new("set-aside-unlisted");
+
+    assert!(super::perhaps_set_aside(&config.0.join("not-there"), File::Refusals.name()).await);
+}
