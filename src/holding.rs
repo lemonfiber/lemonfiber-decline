@@ -154,6 +154,52 @@ pub(crate) async fn replaced(config: &Path, name: &str, text: &str) -> std::io::
     .map_err(std::io::Error::other)?
 }
 
+/// What a record that could not be read is moved aside as: its own name, this, and when.
+pub(crate) const SET_ASIDE: &str = "unreadable";
+
+/// Move the record `name` in `config` aside, under its name, [`SET_ASIDE`] and `at`, so a
+/// fresh record can be started without losing what it held. A name already taken is
+/// never written over: the next free one is used. Nothing here deletes a record set aside.
+///
+/// # Errors
+///
+/// Why the names could not be read or the record could not be moved.
+pub(crate) async fn set_aside(config: &Path, name: &str, at: u64) -> std::io::Result<PathBuf> {
+    let config = config.to_owned();
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut aside = config.join(format!("{name}.{SET_ASIDE}-{at}"));
+        let mut again = 1_u32;
+        while aside.try_exists()? {
+            aside = config.join(format!("{name}.{SET_ASIDE}-{at}-{again}"));
+            again += 1;
+        }
+        std::fs::rename(config.join(&name), &aside)?;
+        Ok(aside)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// Whether the record `name` in `config` may ever have been set aside: one is there, or
+/// the directory cannot be listed to say that none is.
+pub(crate) async fn perhaps_set_aside(config: &Path, name: &str) -> bool {
+    let prefix = format!("{name}.{SET_ASIDE}-");
+    let Ok(mut entries) = tokio::fs::read_dir(config).await else {
+        return true;
+    };
+    loop {
+        match entries.next_entry().await {
+            Ok(Some(entry)) if entry.file_name().to_string_lossy().starts_with(&prefix) => {
+                return true;
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(_) => return true,
+        }
+    }
+}
+
 /// `refusal` as the contract carries it.
 fn declined(refusal: &Refusal) -> Declined {
     Declined {

@@ -25,7 +25,8 @@ pub(crate) enum Taking {
     /// Remove an account every guard clears, and switch off the rest.
     Whole,
     /// Switch off every account it would take back, and remove none: what a pass does
-    /// where the record of earlier lapses cannot be read.
+    /// where the record of earlier lapses or of refusals cannot be read, or a record of
+    /// refusals was ever set aside.
     SwitchingOff,
 }
 

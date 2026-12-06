@@ -44,6 +44,17 @@ impl Config {
         std::fs::read_to_string(self.0.join(file.name())).unwrap_or_default()
     }
 
+    fn set_aside(&self) -> Vec<String> {
+        let prefix = format!("{}.{}-", File::Refusals.name(), crate::holding::SET_ASIDE);
+        std::fs::read_dir(&self.0)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .collect()
+    }
+
     fn with_invitation(self) -> Self {
         let table = Table::of(
             Claimed::HasPassword,
@@ -440,6 +451,58 @@ async fn a_refusal_that_cannot_be_recorded_still_says_what_was_done() {
     assert!(config.read(File::Refusals).is_empty());
 }
 
+#[tokio::test]
+async fn a_record_of_refusals_that_cannot_be_read_is_set_aside_and_a_fresh_one_started() {
+    let config = Config::new("refusals-garbled").with_invitation();
+    config.write(File::Key, "the-key\n");
+    config.write(File::Refusals, "not a record");
+    let (server, writes) = jellyfin_remembering_writes(&config);
+
+    let (_, body, _) = asked(
+        service(&config, &server, Limit::standard()),
+        "POST",
+        "/decline/token",
+    )
+    .await;
+
+    assert!(body.contains("You declined the invitation."));
+    assert_eq!(
+        writes.lock().map(|one| one.clone()).unwrap_or_default(),
+        vec!["disable".to_owned()]
+    );
+    let recorded = Refusals::read(&config.read(File::Refusals));
+    assert!(recorded.is_ok_and(|refusals| refusals.of(&TokenHash::of("token")).is_some()));
+    assert_eq!(config.set_aside(), vec!["not a record".to_owned()]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_record_of_refusals_that_can_be_neither_read_nor_set_aside_is_kept_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let config = Config::new("refusals-stuck").with_invitation();
+    config.write(File::Key, "the-key\n");
+    config.write(File::Refusals, "not a record");
+    let (server, writes) = jellyfin_remembering_writes(&config);
+    let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o555));
+
+    let (_, body, _) = asked(
+        service(&config, &server, Limit::standard()),
+        "POST",
+        "/decline/token",
+    )
+    .await;
+    let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
+
+    assert!(body.contains("You declined the invitation."));
+    assert_eq!(
+        writes.lock().map(|one| one.clone()).unwrap_or_default(),
+        vec!["disable".to_owned()]
+    );
+    assert_eq!(config.read(File::Refusals), "not a record");
+    assert!(config.set_aside().is_empty());
+}
+
 /// A media server that holds the account `known`, never signed in to, with no password,
 /// and removes it when asked.
 fn jellyfin_holding_an_offer(config: &Config) -> String {
@@ -556,6 +619,51 @@ async fn a_record_of_lapses_that_cannot_be_read_is_kept_and_the_lapsed_switched_
         writes.lock().map(|one| one.clone()).unwrap_or_default(),
         vec!["disable".to_owned()]
     );
+}
+
+#[tokio::test]
+async fn while_the_record_of_refusals_cannot_be_read_a_pass_switches_off_and_removes_nothing() {
+    let config = lapsed("lapse-refusals-garbled");
+    config.write(File::Refusals, "not a record");
+    let (server, writes) = jellyfin_remembering_writes(&config);
+
+    let written = passed(&service(&config, &server, Limit::standard()), now()).await;
+
+    assert!(written);
+    assert_eq!(config.read(File::Refusals), "not a record");
+    assert_eq!(
+        writes.lock().map(|one| one.clone()).unwrap_or_default(),
+        vec!["disable".to_owned()]
+    );
+    assert_eq!(
+        Lapses::read(&config.read(File::Lapses))
+            .ok()
+            .and_then(|lapses| lapses.of(&TokenHash::of("token")).map(|one| one.outcome)),
+        Some(Outcome::SwitchedOff)
+    );
+}
+
+#[tokio::test]
+async fn once_a_record_of_refusals_was_set_aside_a_pass_switches_off_and_removes_nothing() {
+    let config = lapsed("lapse-refusals-aside");
+    let _ = std::fs::write(
+        config.0.join(format!(
+            "{}.{}-1",
+            File::Refusals.name(),
+            crate::holding::SET_ASIDE
+        )),
+        "not a record",
+    );
+    let (server, writes) = jellyfin_remembering_writes(&config);
+
+    let written = passed(&service(&config, &server, Limit::standard()), now()).await;
+
+    assert!(written);
+    assert_eq!(
+        writes.lock().map(|one| one.clone()).unwrap_or_default(),
+        vec!["disable".to_owned()]
+    );
+    assert_eq!(config.set_aside(), vec!["not a record".to_owned()]);
 }
 
 #[tokio::test]
