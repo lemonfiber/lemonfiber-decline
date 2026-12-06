@@ -54,11 +54,23 @@ impl Holding {
 
     /// What `file` holds, none where it is not there, or why it cannot be read.
     async fn kept(&self, file: File) -> Result<Option<String>, Failure> {
-        match tokio::fs::read_to_string(self.config.join(file.name())).await {
-            Ok(text) => Ok(Some(text)),
-            Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(_) => Err(unreadable(file)),
-        }
+        kept_in(&self.config, file.name())
+            .await
+            .map_err(|_| unreadable(file))
+    }
+}
+
+/// What the file `name` in `config` holds, none where it is not there, or why it cannot
+/// be read: a file that is there and cannot be read is never taken for one that is not.
+///
+/// # Errors
+///
+/// Why a file that is there could not be read.
+pub(crate) async fn kept_in(config: &Path, name: &str) -> std::io::Result<Option<String>> {
+    match tokio::fs::read_to_string(config.join(name)).await {
+        Ok(text) => Ok(Some(text)),
+        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -185,19 +197,18 @@ pub(crate) async fn set_aside(config: &Path, name: &str, at: u64) -> std::io::Re
 /// the directory cannot be listed to say that none is.
 pub(crate) async fn perhaps_set_aside(config: &Path, name: &str) -> bool {
     let prefix = format!("{name}.{SET_ASIDE}-");
-    let Ok(mut entries) = tokio::fs::read_dir(config).await else {
-        return true;
-    };
-    loop {
-        match entries.next_entry().await {
-            Ok(Some(entry)) if entry.file_name().to_string_lossy().starts_with(&prefix) => {
-                return true;
-            }
-            Ok(Some(_)) => {}
-            Ok(None) => return false,
-            Err(_) => return true,
-        }
-    }
+    let config = config.to_owned();
+    tokio::task::spawn_blocking(move || {
+        std::fs::read_dir(config).map_or(true, |mut entries| {
+            entries.any(|entry| {
+                entry.map_or(true, |entry| {
+                    entry.file_name().to_string_lossy().starts_with(&prefix)
+                })
+            })
+        })
+    })
+    .await
+    .unwrap_or(true)
 }
 
 /// `refusal` as the contract carries it.

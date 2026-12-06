@@ -186,15 +186,20 @@ async fn files(config: &Path) -> (Table, Result<Refusals, Unreadable>) {
 }
 
 /// The record `file` in `config` as `parse` reads it: what it holds, nothing where it has
-/// not been written, or why it cannot be read.
+/// not been written, or why it cannot be read, whether as text or as a record.
 async fn record<T: Default>(
     config: &Path,
     file: File,
     parse: fn(&str) -> Result<T, Unreadable>,
 ) -> Result<T, Unreadable> {
-    read(config, file)
-        .await
-        .map_or_else(|| Ok(T::default()), |text| parse(&text))
+    match crate::holding::kept_in(config, file.name()).await {
+        Ok(Some(text)) => parse(&text),
+        Ok(None) => Ok(T::default()),
+        Err(error) => Err(Unreadable {
+            file: file.name(),
+            why: error.to_string(),
+        }),
+    }
 }
 
 /// The text of `file` in `config`, where it can be read.

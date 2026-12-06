@@ -461,3 +461,10 @@ async fn a_record_set_aside_is_known_to_have_been_and_none_before_it() {
     assert!(!before);
     assert!(super::perhaps_set_aside(&config.0, name).await);
 }
+
+#[tokio::test]
+async fn a_directory_that_cannot_be_listed_may_hold_a_record_set_aside() {
+    let config = Config::new("set-aside-unlisted");
+
+    assert!(super::perhaps_set_aside(&config.0.join("not-there"), File::Refusals.name()).await);
+}
