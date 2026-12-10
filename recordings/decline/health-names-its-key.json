@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:298d05194508bf764c832115fa5d579e607c3bc538610d85547f6122967cb3d6",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:d746c2c0de1aea142a819a64603c4a050f47bf7a130d37b53130d679967d580c",
   "note": "The health check, asked for presenting nothing, on a fresh instance before lemonfiber has written its key. It answers which key it holds, by fingerprint, and names none while it holds none; the key itself is never used to answer.",
   "request": {"method": "GET", "path": "/health"},
   "response": {
