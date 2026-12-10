@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:46f561e6782eafee7efa08fcf49799e4386b5ce57d00b459c3255604bc90e8a7",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:ca8cccdfb23b472854775392337488120ec77859488e1351d534fdb068117a0c",
   "note": "Every invitation the service took back or left as its window closed: none, since no window closed while it was recorded.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/lapses", "accept": "application/json"},
   "response": {
