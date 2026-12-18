@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:676cd7fab1e25c707bc0c46f308d3182891e787132a536c82292ceb28833b991",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:11912b8969387b60e9a427434a35d9f923d18960bc9c1c3a3324dd25df1e3d98",
   "note": "The case's invitations, written whole and owner-only as the table the service acts on.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/apply_invitations", "accept": "application/json"},
   "response": {
