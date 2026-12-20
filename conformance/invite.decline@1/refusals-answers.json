@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:11912b8969387b60e9a427434a35d9f923d18960bc9c1c3a3324dd25df1e3d98",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:efe12851d4394d95eabb28f4adc1b9c41aeb7a996971976ad54542a84b1bbd14",
   "note": "Every invitation the service declined: none, since nobody declined while it was recorded.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/refusals", "accept": "application/json"},
   "response": {
