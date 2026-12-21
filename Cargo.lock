@@ -740,6 +740,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+ "subtle",
  "tokio",
  "toml",
  "tower",

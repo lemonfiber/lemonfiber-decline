@@ -329,7 +329,7 @@ impl Lapses {
 ///
 /// Its `Debug` withholds it, so a key carried in a value that is logged is not
 /// logged with it.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Key(String);
 
 impl std::fmt::Debug for Key {

@@ -28,6 +28,9 @@ ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Comparing a presented token's hash with those held, in a time that does not depend on
+# where they differ. Already in the tree via rustls.
+subtle = { version = "2.6", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
