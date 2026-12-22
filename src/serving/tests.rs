@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::formats::decline::{
     Claimed, File, Invitation, Key, Lapses, Outcome, Refusals, Table, TokenHash,
 };
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::routing::{delete, get, post};
@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-use super::{answers_ok, lapsing, now, passed, routes, Service};
+use super::{Service, answers_ok, lapsing, now, passed, routes};
 use crate::limit::Limit;
 use crate::settings::Settings;
 
@@ -679,8 +679,8 @@ async fn while_the_record_of_refusals_cannot_be_read_a_pass_switches_off_and_rem
 }
 
 #[tokio::test]
-async fn while_the_record_of_refusals_is_there_and_is_no_text_a_pass_switches_off_and_removes_nothing(
-) {
+async fn while_the_record_of_refusals_is_there_and_is_no_text_a_pass_switches_off_and_removes_nothing()
+ {
     let config = lapsed("lapse-refusals-not-text");
     config.write_bytes(File::Refusals, NOT_TEXT);
     let (server, writes) = jellyfin_remembering_writes(&config);
@@ -784,9 +784,11 @@ async fn a_pass_adds_to_the_lapses_already_recorded() {
 
     let lapses = Lapses::read(&config.read(File::Lapses)).ok();
     assert!(written);
-    assert!(lapses
-        .as_ref()
-        .is_some_and(|lapses| lapses.of(&TokenHash::of("earlier")).is_some()));
+    assert!(
+        lapses
+            .as_ref()
+            .is_some_and(|lapses| lapses.of(&TokenHash::of("earlier")).is_some())
+    );
     assert_eq!(
         lapses.and_then(|lapses| lapses.of(&TokenHash::of("token")).map(|one| one.outcome)),
         Some(Outcome::Removed)

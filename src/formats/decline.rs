@@ -17,9 +17,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::shape::written;
 pub use super::TokenHash;
 use super::Unreadable;
+use super::shape::written;
 
 /// The files in the decline service's configuration directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -17,7 +17,7 @@ use std::future::Future;
 
 use crate::formats::decline::{Claimed, Invitation, Lapse, Lapses, Left, Outcome, Refusals, Table};
 
-use crate::jellyfin::{normalised, Account, Server};
+use crate::jellyfin::{Account, Server, normalised};
 
 /// How far a pass may go in taking an invitation back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

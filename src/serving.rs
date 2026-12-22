@@ -6,10 +6,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::formats::decline::{Claimed, File, Key, Lapses, Refusals, Table};
 use crate::formats::Unreadable;
+use crate::formats::decline::{Claimed, File, Key, Lapses, Refusals, Table};
 use axum::extract::{ConnectInfo, Path as Route, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -17,11 +17,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
-use crate::declining::{decline, standing, Standing};
+use crate::declining::{Standing, decline, standing};
 use crate::jellyfin::Jellyfin;
 use crate::lapsing::Taking;
 use crate::limit::{Limit, Limiter};
-use crate::page::{page, Said};
+use crate::page::{Said, page};
 use crate::settings::Settings;
 
 /// How long the media server has to answer one call. A refusal and a pass over lapsed

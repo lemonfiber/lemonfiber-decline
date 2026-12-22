@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use crate::formats::decline::{
     Claimed, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{swept, Taking};
+use super::{Taking, swept};
 use crate::jellyfin::{Account, Server, Silent};
 
 /// A media server answering as told, and remembering every write it was asked for.

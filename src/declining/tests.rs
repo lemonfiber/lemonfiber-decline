@@ -1,9 +1,9 @@
 use std::sync::Mutex;
 
 use crate::formats::decline::{Claimed, Invitation, Refusal, Refusals, Table, TokenHash};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{decline, standing, Standing};
+use super::{Standing, decline, standing};
 use crate::jellyfin::{Account, Server, Silent};
 
 /// A media server answering as told, and remembering what it was asked to disable.
