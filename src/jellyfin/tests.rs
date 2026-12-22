@@ -344,5 +344,5 @@ async fn an_id_that_would_step_out_of_its_path_reaches_nothing() {
         .lock()
         .map(|heard| heard.removed.clone())
         .unwrap_or_default();
-    assert!(removed.is_empty());
+    assert_eq!(removed, [] as [String; 0]);
 }

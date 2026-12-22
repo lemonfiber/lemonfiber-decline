@@ -243,7 +243,7 @@ async fn without_its_key_the_service_declines_nothing() {
     .await;
 
     assert!(body.contains("This invitation cannot be declined here."));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
 }
 
 #[tokio::test]
@@ -273,7 +273,7 @@ async fn without_a_pinned_certificate_the_key_is_never_sent() {
         .await;
         assert!(body.contains("This invitation cannot be declined here."));
     }
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
 }
 
@@ -295,7 +295,7 @@ async fn a_media_server_presenting_another_certificate_is_never_sent_the_key() {
     .await;
 
     assert!(body.contains("The media server did not answer, so nothing was declined."));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
 }
 
@@ -456,7 +456,7 @@ async fn a_refusal_that_cannot_be_recorded_still_says_what_was_done() {
     let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
 
     assert!(body.contains("You declined the invitation."));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
 }
 
 #[tokio::test]
@@ -508,7 +508,7 @@ async fn a_record_of_refusals_that_can_be_neither_read_nor_set_aside_is_kept_as_
         vec!["disable".to_owned()]
     );
     assert_eq!(config.read(File::Refusals), "not a record");
-    assert!(config.set_aside().is_empty());
+    assert_eq!(config.set_aside(), [] as [Vec<u8>; 0]);
 }
 
 /// Bytes that are no text, so a record holding them is there and cannot be read.
@@ -602,7 +602,7 @@ async fn a_pass_with_nothing_due_reaches_nothing_and_writes_nothing() {
     let written = passed(&service(&config, NOWHERE, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 /// A media server holding the account `known` as [`jellyfin_holding_an_offer`] does, which
@@ -763,7 +763,7 @@ async fn a_server_that_cannot_be_reached_is_left_for_the_next_pass() {
     let written = passed(&service(&config, NOWHERE, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 #[tokio::test]
@@ -804,7 +804,7 @@ async fn without_its_key_a_pass_takes_nothing_back() {
     let written = passed(&service(&config, &server, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 /// Whether `done` holds within five seconds, asked every 20 milliseconds.
@@ -842,5 +842,5 @@ async fn a_lapse_that_cannot_be_recorded_leaves_the_service_running() {
     running.abort();
 
     assert!(still_running);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
