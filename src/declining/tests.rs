@@ -1,9 +1,9 @@
 use std::sync::Mutex;
 
 use crate::formats::decline::{Claimed, Invitation, Refusal, Refusals, Table, TokenHash};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{decline, standing, Standing};
+use super::{Standing, decline, standing};
 use crate::jellyfin::{Account, Server, Silent};
 
 /// A media server answering as told, and remembering what it was asked to disable.
@@ -40,23 +40,23 @@ impl Fake {
 }
 
 impl Server for Fake {
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(self.account.clone())
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Silent>> {
+        std::future::ready(self.claimed.clone())
     }
 
-    async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
+    fn disable(&self, id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut disabled) = self.disabled.lock() {
             disabled.push(id.to_owned());
         }
-        self.disabling.clone()
+        std::future::ready(self.disabling.clone())
     }
 
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
-        Err(Silent)
+    fn remove(&self, _id: &str) -> impl Future<Output = Result<(), Silent>> {
+        std::future::ready(Err(Silent))
     }
 }
 
@@ -128,7 +128,7 @@ async fn an_account_already_disabled_is_recorded_without_writing_it_again() {
     let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Declined);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
     assert_eq!(refusals.refusals.len(), 1);
 }
 
@@ -151,8 +151,11 @@ async fn an_administrators_account_is_refused_and_left_alone() {
     let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Refused);
-    assert!(server.disabled().is_empty());
-    assert!(refusals.refusals.is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
+    assert_eq!(
+        refusals.refusals,
+        [] as [crate::formats::decline::Refusal; 0]
+    );
 }
 
 #[tokio::test]
@@ -165,7 +168,7 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
     let (said, _) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Accepted);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -200,7 +203,10 @@ async fn a_silent_server_declines_nothing_at_any_step() {
             decline("token", 1_500, &table(), Refusals::default(), &server).await;
 
         assert_eq!(said, Standing::Silent);
-        assert!(refusals.refusals.is_empty());
+        assert_eq!(
+            refusals.refusals,
+            [] as [crate::formats::decline::Refusal; 0]
+        );
     }
 }
 
@@ -215,5 +221,5 @@ async fn a_lapsed_or_unknown_token_asks_the_server_nothing() {
         (lapsed, unknown),
         (Standing::NoLongerOpen, Standing::NoLongerOpen)
     );
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
 }

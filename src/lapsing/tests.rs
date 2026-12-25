@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use crate::formats::decline::{
     Claimed, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{swept, Taking};
+use super::{Taking, swept};
 use crate::jellyfin::{Account, Server, Silent};
 
 /// A media server answering as told, and remembering every write it was asked for.
@@ -52,26 +52,26 @@ impl Fake {
 }
 
 impl Server for Fake {
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(self.account.clone())
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Silent>> {
+        std::future::ready(self.claimed.clone())
     }
 
-    async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
+    fn disable(&self, id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut written) = self.written.lock() {
             written.push(format!("disable {id}"));
         }
-        self.writing.clone()
+        std::future::ready(self.writing.clone())
     }
 
-    async fn remove(&self, id: &str) -> Result<(), Silent> {
+    fn remove(&self, id: &str) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut written) = self.written.lock() {
             written.push(format!("remove {id}"));
         }
-        self.writing.clone()
+        std::future::ready(self.writing.clone())
     }
 }
 
@@ -171,8 +171,8 @@ async fn an_open_invitation_is_left_to_stand() {
     )
     .await;
 
-    assert!(lapses.lapses.is_empty());
-    assert!(server.written().is_empty());
+    assert_eq!(lapses.lapses, [] as [crate::formats::decline::Lapse; 0]);
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -183,7 +183,7 @@ async fn an_administrator_is_never_removed_or_switched_off() {
         outcome(&server, Claimed::HasPassword).await,
         Some(Outcome::Left(Left::Administrator))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn an_account_with_a_password_is_left_as_claimed() {
         outcome(&server, Claimed::HasPassword).await,
         Some(Outcome::Left(Left::Claimed))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -206,7 +206,7 @@ async fn an_account_whose_password_moved_since_the_issue_time_is_left_as_claimed
         outcome(&server, Claimed::HasPassword).await,
         Some(Outcome::Left(Left::Claimed))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -239,7 +239,7 @@ async fn an_account_already_switched_off_is_left_as_it_is() {
         outcome(&server, Claimed::HasPassword).await,
         Some(Outcome::Left(Left::Disabled))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -247,7 +247,7 @@ async fn an_account_the_server_answers_for_under_another_id_is_untouched_and_ask
     let server = Fake::with(|account| account.id = Some("somebody-else".to_owned()));
 
     assert_eq!(outcome(&server, Claimed::HasPassword).await, None);
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -255,7 +255,7 @@ async fn an_account_the_server_answers_for_with_no_id_is_untouched_and_asked_aga
     let server = Fake::with(|account| account.id = None);
 
     assert_eq!(outcome(&server, Claimed::HasPassword).await, None);
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -289,7 +289,7 @@ async fn an_account_offered_again_since_the_table_was_read_is_left_as_it_is() {
             lapses.of(&TokenHash::of("token")).map(|one| one.outcome),
             Some(Outcome::Left(Left::Reoffered))
         );
-        assert!(server.written().is_empty());
+        assert_eq!(server.written(), [] as [String; 0]);
     }
 }
 
@@ -307,8 +307,8 @@ async fn a_table_that_cannot_be_read_again_acts_on_nothing_and_is_tried_again() 
     )
     .await;
 
-    assert!(lapses.lapses.is_empty());
-    assert!(server.written().is_empty());
+    assert_eq!(lapses.lapses, [] as [crate::formats::decline::Lapse; 0]);
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -369,7 +369,7 @@ async fn an_account_the_server_no_longer_holds_is_recorded_as_gone() {
         outcome(&server, Claimed::HasPassword).await,
         Some(Outcome::Left(Left::Gone))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -425,6 +425,6 @@ async fn a_declined_invitation_or_one_already_taken_back_is_not_taken_back() {
         .await;
 
         assert_eq!(after.lapses.len(), held);
-        assert!(server.written().is_empty());
+        assert_eq!(server.written(), [] as [String; 0]);
     }
 }

@@ -1,4 +1,4 @@
-use super::{page, Said};
+use super::{Said, page};
 use crate::declining::Standing;
 
 fn said(standing: &Standing) -> String {
@@ -43,7 +43,10 @@ fn each_other_state_says_the_approved_sentence_and_offers_nothing() {
             Standing::Declined,
             "You declined the invitation. The account made for you can no longer be signed in to.",
         ),
-        (Standing::AlreadyDeclined, "This invitation was already declined."),
+        (
+            Standing::AlreadyDeclined,
+            "This invitation was already declined.",
+        ),
         (Standing::NoLongerOpen, "This invitation is no longer open."),
         (
             Standing::Accepted,
@@ -54,7 +57,10 @@ fn each_other_state_says_the_approved_sentence_and_offers_nothing() {
             Standing::Silent,
             "The media server did not answer, so nothing was declined. Try again in a little while.",
         ),
-        (Standing::Refused, "This invitation cannot be declined here."),
+        (
+            Standing::Refused,
+            "This invitation cannot be declined here.",
+        ),
     ] {
         let shown = said(&standing);
         assert!(shown.contains(sentence), "{sentence}");

@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use crate::formats::decline::{File, Table, TokenHash};
 use lemonfiber_adapter_kit::web::Web;
-use lemonfiber_contract::capabilities::invite::decline;
 use lemonfiber_contract::Contracted;
+use lemonfiber_contract::capabilities::invite::decline;
 use lemonfiber_ports::service::{Claimed, Declinable, Declining, Invitations, KeyHeld};
 
-use super::{about, kit, serve, UPSTREAM};
+use super::{UPSTREAM, about, kit, serve};
 
 struct Config(PathBuf);
 
@@ -102,9 +102,11 @@ async fn the_core_holds_it_to_a_key_and_applies_the_invitations_over_the_contrac
     };
     assert!(core.apply_invitations(&invitations).await.is_ok());
     let table = Table::read(&config.read(File::Table)).ok();
-    assert!(table
-        .and_then(|table| table.find(&TokenHash::of("token")).cloned())
-        .is_some());
+    assert!(
+        table
+            .and_then(|table| table.find(&TokenHash::of("token")).cloned())
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -116,10 +118,12 @@ async fn a_caller_without_the_plugins_key_is_refused_and_changes_nothing() {
     assert!(stranger.is_some());
     let Some(stranger) = stranger else { return };
 
-    assert!(stranger
-        .hold(&media_key(), &["ef".repeat(32)])
-        .await
-        .is_err());
+    assert!(
+        stranger
+            .hold(&media_key(), &["ef".repeat(32)])
+            .await
+            .is_err()
+    );
     assert!(stranger.held().await.is_err());
     assert_eq!(config.read(File::Key), "");
 }
@@ -160,11 +164,11 @@ async fn with_its_key_written_it_answers_the_core_on_the_contract_port() {
     let core = asked(at, &plugin_key());
     let mut held = None;
     for _ in 0..250 {
-        if let Some(core) = &core {
-            if let Ok(answer) = core.held().await {
-                held = Some(answer);
-                break;
-            }
+        if let Some(core) = &core
+            && let Ok(answer) = core.held().await
+        {
+            held = Some(answer);
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }

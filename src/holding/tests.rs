@@ -96,13 +96,15 @@ async fn the_key_and_the_table_are_readable_by_the_service_alone() {
     let holding = config.holding();
 
     assert!(holding.hold(&a_key(), &pins()).await.is_ok());
-    assert!(holding
-        .apply_invitations(&Invitations {
-            claimed: Claimed::HasPassword,
-            invitations: vec![invitation("token")],
-        })
-        .await
-        .is_ok());
+    assert!(
+        holding
+            .apply_invitations(&Invitations {
+                claimed: Claimed::HasPassword,
+                invitations: vec![invitation("token")],
+            })
+            .await
+            .is_ok()
+    );
 
     assert_eq!(config.mode(File::Key), 0o600);
     assert_eq!(config.mode(File::Table), 0o600);
@@ -193,13 +195,15 @@ async fn the_invitations_applied_are_the_table_the_service_acts_on() {
         (Claimed::OwnWrites, Telling::OwnWrites),
         (Claimed::Unknown, Telling::Unknown),
     ] {
-        assert!(holding
-            .apply_invitations(&Invitations {
-                claimed,
-                invitations: vec![invitation("token")],
-            })
-            .await
-            .is_ok());
+        assert!(
+            holding
+                .apply_invitations(&Invitations {
+                    claimed,
+                    invitations: vec![invitation("token")],
+                })
+                .await
+                .is_ok()
+        );
 
         let table = Table::read(&config.read(File::Table)).ok();
         assert_eq!(table.as_ref().map(|table| table.claimed), Some(telling));
@@ -221,34 +225,40 @@ async fn invitations_applied_again_leave_none_of_the_earlier_ones() {
     let holding = config.holding();
 
     for token in ["first", "second"] {
-        assert!(holding
-            .apply_invitations(&Invitations {
-                claimed: Claimed::HasPassword,
-                invitations: vec![invitation(token)],
-            })
-            .await
-            .is_ok());
+        assert!(
+            holding
+                .apply_invitations(&Invitations {
+                    claimed: Claimed::HasPassword,
+                    invitations: vec![invitation(token)],
+                })
+                .await
+                .is_ok()
+        );
     }
 
     let table = Table::read(&config.read(File::Table)).ok();
     assert_eq!(table.as_ref().map(|table| table.invitations.len()), Some(1));
-    assert!(table
-        .as_ref()
-        .and_then(|table| table.find(&TokenHash::of("first")))
-        .is_none());
+    assert!(
+        table
+            .as_ref()
+            .and_then(|table| table.find(&TokenHash::of("first")))
+            .is_none()
+    );
 }
 
 #[tokio::test]
 async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() {
     let config = Config::new("refused-table");
     let holding = config.holding();
-    assert!(holding
-        .apply_invitations(&Invitations {
-            claimed: Claimed::HasPassword,
-            invitations: vec![invitation("token")],
-        })
-        .await
-        .is_ok());
+    assert!(
+        holding
+            .apply_invitations(&Invitations {
+                claimed: Claimed::HasPassword,
+                invitations: vec![invitation("token")],
+            })
+            .await
+            .is_ok()
+    );
     let before = config.read(File::Table);
 
     let hash = TokenHash::of("token").as_str().to_owned();
