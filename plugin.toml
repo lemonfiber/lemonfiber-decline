@@ -47,3 +47,6 @@ expect  = { status = 200, json_has_keys = ["key"] }
 
 [[ask]]
 capability = "identity.source"
+
+[[wiring]]
+dashboard_hidden = true
