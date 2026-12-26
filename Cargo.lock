@@ -74,6 +74,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -161,6 +183,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f360145194ee8e21db5ee7f3fcd4fe52210864c75c985dae33218202c8bbe040"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -169,6 +193,15 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "combine"
@@ -272,6 +305,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -350,6 +389,17 @@ dependencies = [
  "cfg-if",
  "libc",
  "wasi",
+]
+
+[[package]]
+name = "getrandom"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "r-efi",
 ]
 
 [[package]]
@@ -568,6 +618,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "include_dir"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "923d117408f1e49d914f1a379a309cffe4f18c05cf4e3d12e613a15fc81bd0dd"
+dependencies = [
+ "include_dir_macros",
+]
+
+[[package]]
+name = "include_dir_macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cab85a7ed0bd5f0e76d93846e0147172bed2e2d3f859bcc33a8d9699cad1a75"
+dependencies = [
+ "proc-macro2",
+ "quote",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -674,6 +743,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -692,15 +771,18 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "lemonfiber-adapter-kit"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "async-trait",
  "axum",
  "form_urlencoded",
+ "futures-util",
  "lemonfiber-contract",
  "lemonfiber-error",
+ "lemonfiber-pinned",
  "lemonfiber-ports",
+ "lemonfiber-random",
  "reqwest",
  "rustix",
  "rustls",
@@ -711,9 +793,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "lemonfiber-bundle"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "lemonfiber-manifest",
+ "lemonfiber-platform",
+ "ring",
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "lemonfiber-bundled"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "include_dir",
+ "lemonfiber-bundle",
+ "lemonfiber-conformance",
+ "lemonfiber-contract",
+ "lemonfiber-manifest",
+ "toml",
+]
+
+[[package]]
+name = "lemonfiber-conformance"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "async-trait",
+ "lemonfiber-contract",
+ "lemonfiber-ports",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "lemonfiber-contract"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "async-trait",
  "lemonfiber-ports",
@@ -721,7 +843,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -735,6 +856,7 @@ dependencies = [
  "lemonfiber-adapter-kit",
  "lemonfiber-contract",
  "lemonfiber-pinned",
+ "lemonfiber-plugin",
  "lemonfiber-ports",
  "reqwest",
  "ring",
@@ -748,8 +870,8 @@ dependencies = [
 
 [[package]]
 name = "lemonfiber-error"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "schemars",
  "serde",
@@ -757,8 +879,8 @@ dependencies = [
 
 [[package]]
 name = "lemonfiber-manifest"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "schemars",
  "serde",
@@ -769,8 +891,8 @@ dependencies = [
 
 [[package]]
 name = "lemonfiber-pinned"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "axum",
  "futures-util",
@@ -785,22 +907,63 @@ dependencies = [
 ]
 
 [[package]]
+name = "lemonfiber-platform"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "libc",
+ "rustix",
+ "winapi-util",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "lemonfiber-plugin"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "lemonfiber-bundle",
+ "lemonfiber-bundled",
+ "lemonfiber-conformance",
+ "lemonfiber-contract",
+ "lemonfiber-manifest",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+ "url",
+]
+
+[[package]]
 name = "lemonfiber-ports"
-version = "0.17.0"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=73539d17ce7497324a03032861dcd4dfdd451f6f#73539d17ce7497324a03032861dcd4dfdd451f6f"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
 dependencies = [
  "async-trait",
  "base64",
  "lemonfiber-error",
  "lemonfiber-manifest",
+ "lemonfiber-platform",
  "regex",
  "regex-syntax",
  "ring",
  "schemars",
  "serde",
+ "subtle",
  "thiserror",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "lemonfiber-random"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9#e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9"
+dependencies = [
+ "getrandom 0.4.4",
+ "lemonfiber-ports",
 ]
 
 [[package]]
@@ -946,6 +1109,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
+name = "pkg-config"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1008,6 +1177,12 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "r-efi"
+version = "7.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rcgen"
@@ -1118,7 +1293,7 @@ checksum = "a4689e6c2294d81e88dc6261c768b63bc4fcdb852be6d1352498b114f61383b7"
 dependencies = [
  "cc",
  "cfg-if",
- "getrandom",
+ "getrandom 0.2.17",
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
@@ -1161,8 +1336,8 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -1223,6 +1398,7 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",

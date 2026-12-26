@@ -345,20 +345,41 @@ async fn every_lapse_recorded_is_answered_with_what_became_of_its_account() {
     let outcomes = [
         (Outcome::Removed, TakenBack::Removed),
         (Outcome::SwitchedOff, TakenBack::SwitchedOff),
-        (Outcome::Left(Left::Claimed), LeftBecause::Claimed.into()),
+        (
+            Outcome::Left(Left::Claimed),
+            TakenBack::Left {
+                why: LeftBecause::Claimed,
+            },
+        ),
         (
             Outcome::Left(Left::Administrator),
-            LeftBecause::Administrator.into(),
+            TakenBack::Left {
+                why: LeftBecause::Administrator,
+            },
         ),
-        (Outcome::Left(Left::Disabled), LeftBecause::Disabled.into()),
-        (Outcome::Left(Left::Gone), LeftBecause::Gone.into()),
+        (
+            Outcome::Left(Left::Disabled),
+            TakenBack::Left {
+                why: LeftBecause::Disabled,
+            },
+        ),
+        (
+            Outcome::Left(Left::Gone),
+            TakenBack::Left {
+                why: LeftBecause::Gone,
+            },
+        ),
         (
             Outcome::Left(Left::Reoffered),
-            LeftBecause::Reoffered.into(),
+            TakenBack::Left {
+                why: LeftBecause::Reoffered,
+            },
         ),
         (
             Outcome::Left(Left::Unmatched),
-            LeftBecause::Unmatched.into(),
+            TakenBack::Left {
+                why: LeftBecause::Unmatched,
+            },
         ),
     ];
     let lapses = outcomes
