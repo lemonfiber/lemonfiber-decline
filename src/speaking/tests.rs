@@ -6,9 +6,10 @@ use crate::formats::decline::{File, Table, TokenHash};
 use lemonfiber_adapter_kit::web::Web;
 use lemonfiber_contract::capabilities::invite::decline;
 use lemonfiber_contract::Contracted;
+use lemonfiber_decline::{about, UPSTREAM};
 use lemonfiber_ports::service::{Claimed, Declinable, Declining, Invitations, KeyHeld};
 
-use super::{about, kit, serve, UPSTREAM};
+use super::{kit, serve};
 
 struct Config(PathBuf);
 

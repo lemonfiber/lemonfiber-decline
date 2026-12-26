@@ -8,25 +8,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use lemonfiber_adapter_kit::Kit;
-use lemonfiber_contract::adapter::About;
 use lemonfiber_contract::capabilities::invite::decline;
+use lemonfiber_decline::about;
 
 use crate::holding::Holding;
-
-/// What the service calls itself as the upstream it answers for.
-pub(crate) const UPSTREAM: &str = "lemonfiber decline";
-
-/// What the service says it is: the one contract it speaks, for itself.
-pub(crate) fn about() -> About {
-    About {
-        speaks: vec![lemonfiber_contract::spoken(
-            decline::CAPABILITY,
-            decline::MAJOR,
-        )],
-        upstream: UPSTREAM.to_owned(),
-        releases: Vec::new(),
-    }
-}
 
 /// `invite.decline`, served under `key` from what is held in `config`.
 pub(crate) fn kit(key: String, config: &Path) -> Kit {

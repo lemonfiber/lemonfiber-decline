@@ -231,7 +231,7 @@ fn lapsed(lapse: &Lapse) -> Lapsed {
         outcome: match lapse.outcome {
             Outcome::Removed => TakenBack::Removed,
             Outcome::SwitchedOff => TakenBack::SwitchedOff,
-            Outcome::Left(why) => TakenBack::from(left(why)),
+            Outcome::Left(why) => TakenBack::Left { why: left(why) },
         },
     }
 }
