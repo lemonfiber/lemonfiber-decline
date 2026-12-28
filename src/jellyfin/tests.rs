@@ -56,6 +56,28 @@ fn an_account_says_whether_it_has_a_password_only_where_the_server_does() {
 }
 
 #[test]
+fn an_account_says_who_signs_it_in_only_where_that_is_another_provider_than_jellyfins_own() {
+    let named =
+        |policy: Value| account(&json!({"Id": "1", "Policy": policy})).map(|one| one.signed_in_by);
+    let by = |provider: Value| {
+        named(json!({"IsAdministrator": false, "AuthenticationProviderId": provider}))
+    };
+    let own = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
+    let other = "Jellyfin.Plugin.LDAP_Auth.LdapAuthenticationProviderPlugin";
+
+    assert_eq!(named(json!({"IsAdministrator": false})), Some(None));
+    for provider in [
+        json!(null),
+        json!(""),
+        json!(own),
+        json!(own.to_uppercase()),
+    ] {
+        assert_eq!(by(provider), Some(None));
+    }
+    assert_eq!(by(json!(other)), Some(Some(other.to_owned())));
+}
+
+#[test]
 fn an_account_signed_in_to_or_used_has_been_seen_and_one_neither_has_not() {
     let policy = json!({"IsAdministrator": false});
     let seen = |user: Value| account(&user).map(|one| one.seen);

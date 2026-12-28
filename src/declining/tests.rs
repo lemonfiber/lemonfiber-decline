@@ -20,6 +20,7 @@ impl Fake {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
                 has_password: Some(false),
+                signed_in_by: None,
                 seen: false,
                 administrator,
                 disabled,
@@ -166,6 +167,20 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
 
     assert_eq!(said, Standing::Accepted);
     assert!(server.disabled().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_another_provider_signs_in_is_accepted_and_left_alone() {
+    let mut server = Fake::holding(false, false);
+    if let Ok(Some(account)) = server.account.as_mut() {
+        account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
+    }
+
+    let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+
+    assert_eq!(said, Standing::Accepted);
+    assert!(server.disabled().is_empty());
+    assert_eq!(refusals, Refusals::default());
 }
 
 #[tokio::test]

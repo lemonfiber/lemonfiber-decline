@@ -17,6 +17,10 @@ pub(crate) struct Account {
     pub(crate) id: Option<String>,
     /// Whether the server says a password is set on it, where it says.
     pub(crate) has_password: Option<bool>,
+    /// The provider its policy names to sign it in, where that is another than Jellyfin's
+    /// own: it is somebody's then, whatever is said of its password, which Jellyfin does
+    /// not hold.
+    pub(crate) signed_in_by: Option<String>,
     /// Whether anybody has ever signed in to it or used it.
     pub(crate) seen: bool,
     /// Whether it administers the server, which is never declined.
@@ -59,6 +63,9 @@ pub(crate) struct Jellyfin {
 
 /// What the server calls a password being set on an account, or taken off it.
 const PASSWORD_MOVED: &str = "UserPasswordChanged";
+
+/// The id of the provider Jellyfin itself signs its accounts in by.
+const OWN_PROVIDER: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 
 impl Jellyfin {
     /// The header every call carries: the one scheme every supported line accepts.
@@ -159,6 +166,11 @@ fn account(user: &Value) -> Option<Account> {
     Some(Account {
         id: user.get("Id").and_then(Value::as_str).map(str::to_owned),
         has_password: user.get("HasPassword").and_then(Value::as_bool),
+        signed_in_by: policy
+            .get("AuthenticationProviderId")
+            .and_then(Value::as_str)
+            .filter(|named| !named.is_empty() && !named.eq_ignore_ascii_case(OWN_PROVIDER))
+            .map(str::to_owned),
         seen: dated("LastLoginDate") || dated("LastActivityDate"),
         administrator: policy.get("IsAdministrator")?.as_bool()?,
         disabled: policy

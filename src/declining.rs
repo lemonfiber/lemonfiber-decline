@@ -78,6 +78,9 @@ pub(crate) async fn decline(
     if account.administrator {
         return (Standing::Refused, refusals);
     }
+    if account.signed_in_by.is_some() {
+        return (Standing::Accepted, refusals);
+    }
     match server
         .claimed_since(&invitation.account, invitation.issued)
         .await
