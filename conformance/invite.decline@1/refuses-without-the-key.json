@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:941fff2d48ec7b2e4d925e33c0c618a0d22dc3f71439bd84ac4e1b1f4ae2de25",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:21c316113d0fe9f9b670471ef3fb745d50414fa0295511bf9063087c3797b099",
   "note": "Asked without the plugin's key: the kit refuses it before the service's holding is reached.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/hold", "accept": "application/json"},
   "response": {"status": 401}
