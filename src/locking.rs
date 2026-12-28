@@ -15,7 +15,7 @@
 use serde_json::Value;
 
 use crate::formats::lock::{Lock, Locks, SetAside, Standing, Untold};
-use crate::jellyfin::{normalised, Account, Silent};
+use crate::jellyfin::{normalised, Account, By, Server, Silent};
 
 /// How long no password opens an account after the server locked it, in seconds.
 const HELD_FOR: u64 = 15 * 60;
@@ -25,7 +25,7 @@ const HELD_FOR: u64 = 15 * 60;
 const FRESH_FOR: u64 = 2 * 60;
 
 /// The provider that takes no password, which the server itself brings.
-const NOBODY: &str = "Jellyfin.Server.Implementations.Users.InvalidAuthProvider";
+pub(crate) const NOBODY: &str = "Jellyfin.Server.Implementations.Users.InvalidAuthProvider";
 
 /// What the server writes where an account allows any number of wrong passwords.
 const ANY_NUMBER: i64 = -1;
@@ -77,16 +77,16 @@ pub(crate) enum Short {
 type Passed = (Locks, Result<(), Short>);
 
 /// One pass at `now`: finish what is left of the locks in `locks`, then look for new ones.
-/// An account `closed` names stays off, as the service itself or an invitee closed it, and so
-/// does one it cannot tell that of.
+/// An account `closed` says was closed by a lock's time stays off, as the service itself or
+/// an invitee closed it, and so does one it cannot tell that of.
 pub(crate) async fn passed(
     now: u64,
     locks: Locks,
     server: &impl Locking,
     keeping: &impl Keeping,
-    closed: impl Fn(&str) -> Option<bool>,
+    closed: impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
-    let (mut locks, finished) = finished(now, locks.pruned(now), server, keeping).await;
+    let (mut locks, finished) = finished(now, locks.pruned(now), server, keeping, &closed).await;
     if finished.is_err() {
         return (locks, finished);
     }
@@ -120,12 +120,12 @@ async fn met(
     entry: &Entry,
     server: &impl Locking,
     keeping: &impl Keeping,
-    closed: &impl Fn(&str) -> Option<bool>,
+    closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
     let Ok(account) = server.account_of(&entry.account).await else {
         return (locks, Err(Short::Silent));
     };
-    let closed = closed(&entry.account);
+    let closed = closed(&entry.account, entry.at);
     let judged = account
         .filter(|account| account.disabled && answers_for(account, &entry.account))
         .filter(|_| closed != Some(true))
@@ -204,6 +204,7 @@ async fn finished(
     mut locks: Locks,
     server: &impl Locking,
     keeping: &impl Keeping,
+    closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
     for lock in locks.unfinished() {
         if matches!(lock.standing, Standing::Held(_)) && lock.until > now {
@@ -213,7 +214,8 @@ async fn finished(
             return (locks, Err(Short::Silent));
         };
         let account = account.filter(|account| answers_for(account, &lock.account));
-        let (standing, policy) = carried_on(now, &lock, account.as_ref());
+        let (standing, policy) =
+            carried_on(now, &lock, account.as_ref(), closed(&lock.account, lock.at));
         if let Some(policy) = policy {
             if server.rewrite(&lock.account, policy).await.is_err() {
                 return (locks, Err(Short::Silent));
@@ -229,8 +231,14 @@ async fn finished(
 }
 
 /// How the unfinished `lock` stands once `account`, as the server answers it at `now`, is
-/// written with the policy beside it, where one has to be written.
-fn carried_on(now: u64, lock: &Lock, account: Option<&Account>) -> (Standing, Option<Value>) {
+/// written with the policy beside it, where one has to be written. An account that was
+/// `closed` since, or cannot be told not to have been, is never switched on.
+fn carried_on(
+    now: u64,
+    lock: &Lock,
+    account: Option<&Account>,
+    closed: Option<bool>,
+) -> (Standing, Option<Value>) {
     let Some(account) = account else {
         return (Standing::Gone, None);
     };
@@ -248,6 +256,12 @@ fn carried_on(now: u64, lock: &Lock, account: Option<&Account>) -> (Standing, Op
             (Standing::Held(aside.clone()), None)
         }
         Standing::Taking(aside) if holds(policy) => over(aside),
+        Standing::Taking(_) if account.disabled && closed == Some(true) => {
+            (Standing::LeftOff, None)
+        }
+        Standing::Taking(_) if account.disabled && closed.is_none() => {
+            (Standing::NotTold(Untold::Unread), None)
+        }
         Standing::Taking(_) if account.disabled => match judged(now, lock.at, policy) {
             Standing::Taking(aside) => (Standing::Held(aside), Some(held(policy.clone()))),
             untold => (untold, None),
@@ -263,7 +277,7 @@ fn answers_for(account: &Account, id: &str) -> bool {
 }
 
 /// Whether `provider` is the one that takes no password.
-fn nobody(provider: &str) -> bool {
+pub(crate) fn nobody(provider: &str) -> bool {
     provider.eq_ignore_ascii_case(NOBODY)
 }
 
@@ -317,6 +331,43 @@ fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -
         }
     }
     policy
+}
+
+/// The media server, each account a hold stands on answered as it was before the hold: by
+/// the provider that was set aside.
+///
+/// A hold is this service's own doing and no sign that somebody claimed the account, so an
+/// invitation declined or lapsed meanwhile is judged as if there were none.
+pub(crate) struct Beneath<'a, S> {
+    /// The media server.
+    pub(crate) server: &'a S,
+    /// The holds that stand.
+    pub(crate) locks: &'a Locks,
+}
+
+impl<S: Server> Server for Beneath<'_, S> {
+    async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
+        let answered = self.server.account(id).await?;
+        Ok(answered.map(|account| match self.locks.aside(id) {
+            Some(aside) if account.signed_in_by == By::Nobody => Account {
+                signed_in_by: By::named(&aside.provider),
+                ..account
+            },
+            _ => account,
+        }))
+    }
+
+    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Silent> {
+        self.server.claimed_since(id, since).await
+    }
+
+    async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
+        self.server.disable(id, policy).await
+    }
+
+    async fn remove(&self, id: &str) -> Result<(), Silent> {
+        self.server.remove(id).await
+    }
 }
 
 #[cfg(test)]

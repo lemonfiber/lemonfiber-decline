@@ -1,0 +1,163 @@
+//! When the service looks for accounts the media server locked, and which of them were closed.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::{doubt, files, fresh, media_server, now, record, recorded, Service};
+use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
+use crate::formats::lock::Locks;
+use crate::formats::Unreadable;
+use crate::jellyfin::normalised;
+use crate::locking::{Keeping, Short};
+
+/// How often the service looks for accounts the media server locked.
+pub(super) const LOOK: Duration = Duration::from_secs(10);
+
+/// The longest it waits between two looks while the media server does not answer.
+pub(super) const LOOK_AT_MOST: Duration = Duration::from_mins(1);
+
+/// Look for accounts the media server locked for wrong passwords, and let each in again
+/// when its time is over, for as long as the service runs. One look is out at a time; while
+/// the server does not answer they grow rarer, and that is said once when it begins and once
+/// when it ends.
+pub(crate) async fn locking(service: Arc<Service>) {
+    let mut wait = LOOK;
+    let mut short = None;
+    loop {
+        let ended = looked(&service, now()).await.err();
+        if ended != short {
+            eprintln!("decline: {}", said(ended));
+            short = ended;
+        }
+        wait = wait_after(wait, ended);
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// How long to wait after a look that `ended` early or did not, `waited` before it.
+pub(super) fn wait_after(waited: Duration, ended: Option<Short>) -> Duration {
+    if ended.is_none() {
+        LOOK
+    } else {
+        (waited * 2).min(LOOK_AT_MOST)
+    }
+}
+
+/// What is said once when looks begin to end as `ended`.
+pub(super) const fn said(ended: Option<Short>) -> &'static str {
+    match ended {
+        None => "accounts the media server locks are looked for again",
+        Some(Short::Silent) => {
+            "the media server does not answer, so an account it locked for wrong passwords is \
+             not let in again until it does"
+        }
+        Some(Short::Unkept) => {
+            "the record of locked accounts cannot be written, so none is let in again"
+        }
+    }
+}
+
+/// The configuration directory, as the place the record of locks is kept.
+struct Records<'a>(&'a Path);
+
+impl Keeping for Records<'_> {
+    async fn keep(&self, locks: &Locks) -> bool {
+        recorded(self.0, File::Locks, &locks.written()).await
+    }
+}
+
+/// One look at `at` for accounts the media server locked, and why it ended early where it
+/// did. Where no key or certificate pin is held there is no server to ask, and nothing is
+/// done.
+///
+/// A record that cannot be read is set aside and never taken for an empty one; where it
+/// cannot be set aside, no lock is taken over. Invitations whose window has closed are taken
+/// back first, so none is let in again in the minute before that would happen.
+pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
+    let _recording = service.recording.lock().await;
+    let config = &service.settings.config;
+    let Some(server) = media_server(&service.settings).await else {
+        return Ok(());
+    };
+    let locks = match record(config, File::Locks, Locks::read).await {
+        Ok(locks) => locks,
+        Err(unreadable) => fresh(config, File::Locks, &unreadable, at)
+            .await
+            .then(Locks::default)
+            .ok_or(Short::Unkept)?,
+    };
+    if !super::took_back(service, at).await {
+        eprintln!("decline: invitations were taken back and that could not be recorded");
+    }
+    let closing = Closing::read(config, at).await;
+    let closed = |account: &str, by: u64| closing.of(account, by);
+    let records = Records(config);
+    let (locks, ended) = crate::locking::passed(at, locks, &server, &records, closed).await;
+    let noted = locks.clone().answered(ended != Err(Short::Silent), at);
+    if noted != locks && !records.keep(&noted).await {
+        return Err(Short::Unkept);
+    }
+    ended
+}
+
+/// The core's table as `text` holds it, told apart from one never written.
+fn known(text: &str) -> Result<Option<Table>, Unreadable> {
+    Table::read(text).map(Some)
+}
+
+/// What was recorded of the invitations, as far as it says whether an account was closed.
+struct Closing {
+    /// The core's table, none where it never wrote one, or why it cannot be read.
+    table: Result<Option<Table>, Unreadable>,
+    /// What was declined.
+    refusals: Refusals,
+    /// What was taken back or left at the end of its window.
+    lapses: Lapses,
+    /// Whether either of the two cannot be read, or was ever set aside.
+    doubted: bool,
+    /// When it was read.
+    at: u64,
+}
+
+impl Closing {
+    /// What `config` holds of it at `at`.
+    async fn read(config: &Path, at: u64) -> Self {
+        let table = record(config, File::Table, known).await;
+        let (_, refusals) = files(config).await;
+        let lapses = record(config, File::Lapses, Lapses::read).await;
+        Self {
+            doubted: doubt(config, &lapses, &refusals).await.is_some(),
+            table,
+            refusals: refusals.unwrap_or_default(),
+            lapses: lapses.unwrap_or_default(),
+            at,
+        }
+    }
+
+    /// Whether `account` was closed by the moment `by`, or nothing where that cannot be told.
+    fn of(&self, account: &str, by: u64) -> Option<bool> {
+        let Ok(table) = &self.table else {
+            return None;
+        };
+        let offered = table.iter().flat_map(|table| &table.invitations);
+        let mut offered = offered.filter(|one| normalised(&one.account) == normalised(account));
+        offered.try_fold(false, |closed, one| Some(self.closes(one, by)? || closed))
+    }
+
+    /// Whether `invitation` closed its account by the moment `by`: it was declined or taken
+    /// back, or its window closed with nobody having claimed it and the account off by then.
+    fn closes(&self, invitation: &Invitation, by: u64) -> Option<bool> {
+        if self.refusals.of(&invitation.token).is_some() {
+            return Some(true);
+        }
+        let Some(lapse) = self.lapses.of(&invitation.token) else {
+            return (!self.doubted && invitation.open_at(self.at)).then_some(false);
+        };
+        Some(match lapse.outcome {
+            Outcome::Removed | Outcome::SwitchedOff => true,
+            Outcome::Left(Left::Disabled) => by <= lapse.at,
+            Outcome::Left(_) => false,
+        })
+    }
+}

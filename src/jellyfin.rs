@@ -10,7 +10,32 @@ use lemonfiber_pinned::Https;
 use serde_json::Value;
 
 use crate::formats::decline::Key;
-use crate::locking::{Entry, Locking};
+use crate::locking::{nobody, Entry, Locking};
+
+/// Who signs an account in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum By {
+    /// The server itself, by the password it holds.
+    Own,
+    /// Another provider, by a password it holds and the server does not.
+    Another,
+    /// Nobody: no password opens the account. That is this service's own doing and no sign
+    /// that anybody got in.
+    Nobody,
+}
+
+impl By {
+    /// Who the provider `named` stands for, one with no name being the server's own.
+    pub(crate) fn named(named: &str) -> Self {
+        if nobody(named) {
+            Self::Nobody
+        } else if named.is_empty() || named.eq_ignore_ascii_case(OWN_PROVIDER) {
+            Self::Own
+        } else {
+            Self::Another
+        }
+    }
+}
 
 /// An account as the service needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,10 +46,8 @@ pub(crate) struct Account {
     pub(crate) name: Option<String>,
     /// Whether the server says a password is set on it, where it says.
     pub(crate) has_password: Option<bool>,
-    /// The provider its policy names to sign it in, where that is another than Jellyfin's
-    /// own: it is somebody's then, whatever is said of its password, which Jellyfin does
-    /// not hold.
-    pub(crate) signed_in_by: Option<String>,
+    /// Who signs it in.
+    pub(crate) signed_in_by: By,
     /// Whether anybody has ever signed in to it or used it.
     pub(crate) seen: bool,
     /// Whether it administers the server, which is never declined.
@@ -197,8 +220,7 @@ fn account(user: &Value) -> Option<Account> {
         signed_in_by: policy
             .get("AuthenticationProviderId")
             .and_then(Value::as_str)
-            .filter(|named| !named.is_empty() && !named.eq_ignore_ascii_case(OWN_PROVIDER))
-            .map(str::to_owned),
+            .map_or(By::Own, By::named),
         seen: dated("LastLoginDate") || dated("LastActivityDate"),
         administrator: policy.get("IsAdministrator")?.as_bool()?,
         disabled: policy

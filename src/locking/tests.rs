@@ -2,9 +2,11 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::{passed, Entry, Keeping, Locking, Short, FRESH_FOR, HELD_FOR, NOBODY};
+use super::{
+    passed, Beneath, Entry, Keeping, Locking, Short, FRESH_FOR, HELD_FOR, NOBODY, PROVIDER,
+};
 use crate::formats::lock::{Locks, Standing, Untold};
-use crate::jellyfin::{Account, Silent};
+use crate::jellyfin::{Account, By, Silent};
 
 const FELL: u64 = 10_000;
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
@@ -82,7 +84,7 @@ impl House {
     }
 
     async fn pass(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
-        passed(now, locks, self, self, |_| Some(false)).await
+        passed(now, locks, self, self, |_, _| Some(false)).await
     }
 }
 
@@ -115,7 +117,10 @@ impl Locking for House {
             id: Some("8C7A".to_owned()),
             name: Some("ana".to_owned()),
             has_password: Some(true),
-            signed_in_by: None,
+            signed_in_by: policy
+                .get(PROVIDER)
+                .and_then(Value::as_str)
+                .map_or(By::Own, By::named),
             seen: true,
             administrator: self.administrator,
             disabled: policy.get("IsDisabled") == Some(&json!(true)),
@@ -341,7 +346,7 @@ async fn an_account_that_is_on_or_gone_or_closed_leaves_no_lock() {
     assert!(locks.kept.is_empty());
 
     let closed = House::locked();
-    let (locks, _) = passed(FELL + 5, Locks::default(), &closed, &closed, |id| {
+    let (locks, _) = passed(FELL + 5, Locks::default(), &closed, &closed, |id, _| {
         Some(id == "8c7a")
     })
     .await;
@@ -353,7 +358,7 @@ async fn an_account_that_is_on_or_gone_or_closed_leaves_no_lock() {
 async fn an_account_whose_refusal_cannot_be_read_stays_off_and_says_so() {
     let house = House::locked();
 
-    let (locks, _) = passed(FELL + 5, Locks::default(), &house, &house, |_| None).await;
+    let (locks, _) = passed(FELL + 5, Locks::default(), &house, &house, |_, _| None).await;
 
     assert_eq!(stands(&locks), [Standing::NotTold(Untold::Unread)]);
     assert_eq!(house.of("IsDisabled"), json!(true));
@@ -512,4 +517,67 @@ async fn a_service_that_never_looked_looks_two_minutes_back_and_no_further() {
 
     assert!(locks.kept.is_empty());
     assert_eq!(house.of("IsDisabled"), json!(true));
+}
+
+/// The refusal arrives between a takeover the server did not answer and the next pass.
+#[tokio::test]
+async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
+    for (closed, standing) in [
+        (Some(true), Standing::LeftOff),
+        (None, Standing::NotTold(Untold::Unread)),
+    ] {
+        let house = House::locked();
+        answers(&house.writing, false);
+        let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+        answers(&house.writing, true);
+        house.happened();
+
+        let (locks, ended) = passed(FELL + 15, locks, &house, &house, |_, _| closed).await;
+
+        assert_eq!(ended, Ok(()));
+        assert_eq!(stands(&locks), [standing]);
+        assert_eq!(house.of("IsDisabled"), json!(true));
+        assert!(!house.happened().contains(&"written".to_owned()));
+    }
+}
+
+impl crate::jellyfin::Server for House {
+    async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
+        self.account_of(id).await
+    }
+
+    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
+        Ok(false)
+    }
+
+    async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
+        self.rewrite(id, policy).await
+    }
+
+    async fn remove(&self, _id: &str) -> Result<(), Silent> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
+    use crate::jellyfin::Server as _;
+    for (provider, by) in [(OWN, By::Own), ("Ldap", By::Another)] {
+        let house = House::locked().but(PROVIDER, json!(provider));
+        let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+        let none = Locks::default();
+        let beneath = |locks| Beneath {
+            server: &house,
+            locks,
+        };
+
+        let known = beneath(&locks).account("8C7A").await;
+        let unknown = beneath(&none).account("8c7a").await;
+
+        let who = |answered: Result<Option<Account>, Silent>| {
+            answered.ok().flatten().map(|one| one.signed_in_by)
+        };
+        assert_eq!(who(known), Some(by), "{provider}");
+        assert_eq!(who(unknown), Some(By::Nobody), "{provider}");
+    }
 }

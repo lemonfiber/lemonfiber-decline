@@ -4,7 +4,7 @@ use crate::formats::decline::{Claimed, Invitation, Refusal, Refusals, Table, Tok
 use serde_json::{json, Value};
 
 use super::{decline, standing, Standing};
-use crate::jellyfin::{Account, Server, Silent};
+use crate::jellyfin::{Account, By, Server, Silent};
 
 /// A media server answering as told, and remembering what it was asked to disable.
 struct Fake {
@@ -21,7 +21,7 @@ impl Fake {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
                 has_password: Some(false),
-                signed_in_by: None,
+                signed_in_by: By::Own,
                 seen: false,
                 administrator,
                 disabled,
@@ -174,7 +174,7 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
 async fn an_account_another_provider_signs_in_is_accepted_and_left_alone() {
     let mut server = Fake::holding(false, false);
     if let Ok(Some(account)) = server.account.as_mut() {
-        account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
+        account.signed_in_by = By::Another;
     }
 
     let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;

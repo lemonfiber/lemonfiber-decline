@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use lemonfiber_pinned::Https;
 use serde_json::{json, Value};
 
-use super::{account, claimed, disabled, iso, locked, seconds, Jellyfin, Server, Silent};
+use super::{account, claimed, disabled, iso, locked, seconds, By, Jellyfin, Server, Silent};
 use crate::locking::{Entry, Locking as _};
 
 #[test]
@@ -57,7 +57,7 @@ fn an_account_says_whether_it_has_a_password_only_where_the_server_does() {
 }
 
 #[test]
-fn an_account_says_who_signs_it_in_only_where_that_is_another_provider_than_jellyfins_own() {
+fn an_account_says_whether_jellyfin_another_provider_or_nobody_signs_it_in() {
     let named =
         |policy: Value| account(&json!({"Id": "1", "Policy": policy})).map(|one| one.signed_in_by);
     let by = |provider: Value| {
@@ -66,16 +66,18 @@ fn an_account_says_who_signs_it_in_only_where_that_is_another_provider_than_jell
     let own = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
     let other = "Jellyfin.Plugin.LDAP_Auth.LdapAuthenticationProviderPlugin";
 
-    assert_eq!(named(json!({"IsAdministrator": false})), Some(None));
+    assert_eq!(named(json!({"IsAdministrator": false})), Some(By::Own));
     for provider in [
         json!(null),
         json!(""),
         json!(own),
         json!(own.to_uppercase()),
     ] {
-        assert_eq!(by(provider), Some(None));
+        assert_eq!(by(provider), Some(By::Own));
     }
-    assert_eq!(by(json!(other)), Some(Some(other.to_owned())));
+    assert_eq!(by(json!(other)), Some(By::Another));
+    let nobody = "jellyfin.server.implementations.users.InvalidAuthProvider";
+    assert_eq!(by(json!(nobody)), Some(By::Nobody));
 }
 
 #[test]

@@ -19,10 +19,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 use crate::declining::{decline, standing, Standing};
-use crate::jellyfin::{normalised, Jellyfin};
+use crate::jellyfin::Jellyfin;
 use crate::lapsing::Taking;
 use crate::limit::{Limit, Limiter};
-use crate::locking::{Keeping, Short};
+use crate::locking::Beneath;
 use crate::page::{page, Said};
 use crate::settings::Settings;
 
@@ -30,6 +30,10 @@ use crate::settings::Settings;
 /// invitations share one lock, so a call left hanging would hold up every refusal
 /// behind it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+mod looking;
+
+pub(crate) use looking::locking;
 
 /// What every request is answered with: the settings, the rate limit, and the one
 /// lock that keeps two refusals, or a refusal and a pass over lapsed invitations, from
@@ -122,6 +126,11 @@ async fn declined(
         Ok(refusals) => (refusals, None),
         Err(unreadable) => (Refusals::default(), Some(unreadable)),
     };
+    let locks = held(config).await;
+    let server = Beneath {
+        server: &server,
+        locks: &locks,
+    };
     let (standing, after) = decline(&token, at, &table, refusals, &server).await;
     if standing == Standing::Declined && !refusal_recorded(config, unread, &after, at).await {
         eprintln!("decline: the account was disabled and the refusal could not be recorded");
@@ -178,6 +187,14 @@ async fn files(config: &Path) -> (Table, Result<Refusals, Unreadable>) {
         .and_then(|text| Table::read(&text).ok())
         .unwrap_or_else(|| Table::of(Claimed::Unknown, Vec::new()));
     (table, record(config, File::Refusals, Refusals::read).await)
+}
+
+/// The holds that stand, or none where their record cannot be read: an account whose sign-in
+/// takes no password is then switched off where it would be removed.
+async fn held(config: &Path) -> Locks {
+    record(config, File::Locks, Locks::read)
+        .await
+        .unwrap_or_default()
 }
 
 /// The record `file` in `config` as `parse` reads it: what it holds, nothing where it has
@@ -239,6 +256,11 @@ pub(crate) async fn lapsing(service: Arc<Service>) {
 /// removed: the pass switches off and removes none, and records what it did.
 pub(crate) async fn passed(service: &Service, at: u64) -> bool {
     let _recording = service.recording.lock().await;
+    took_back(service, at).await
+}
+
+/// [`passed`], where the caller holds the lock on what is recorded.
+async fn took_back(service: &Service, at: u64) -> bool {
     let config = &service.settings.config;
     let (table, read_refusals) = files(config).await;
     let read_lapses = record(config, File::Lapses, Lapses::read).await;
@@ -267,6 +289,11 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
         }
         None => Taking::Whole,
     };
+    let locks = held(config).await;
+    let server = Beneath {
+        server: &server,
+        locks: &locks,
+    };
     let after = crate::lapsing::swept(
         at,
         &table,
@@ -280,118 +307,6 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
     read_lapses.is_err()
         || after == lapses
         || recorded(config, File::Lapses, &after.written()).await
-}
-
-/// How often the service looks for accounts the media server locked.
-const LOOK: Duration = Duration::from_secs(10);
-
-/// The longest it waits between two looks while the media server does not answer.
-const LOOK_AT_MOST: Duration = Duration::from_mins(1);
-
-/// Look for accounts the media server locked for wrong passwords, and let each in again
-/// when its time is over, for as long as the service runs. One look is out at a time; while
-/// the server does not answer they grow rarer, and that is said once when it begins and once
-/// when it ends.
-pub(crate) async fn locking(service: Arc<Service>) {
-    let mut wait = LOOK;
-    let mut short = None;
-    loop {
-        let ended = looked(&service, now()).await.err();
-        if ended != short {
-            eprintln!("decline: {}", said(ended));
-            short = ended;
-        }
-        wait = wait_after(wait, ended);
-        tokio::time::sleep(wait).await;
-    }
-}
-
-/// How long to wait after a look that `ended` early or did not, `waited` before it.
-fn wait_after(waited: Duration, ended: Option<Short>) -> Duration {
-    if ended.is_none() {
-        LOOK
-    } else {
-        (waited * 2).min(LOOK_AT_MOST)
-    }
-}
-
-/// What is said once when looks begin to end as `ended`.
-const fn said(ended: Option<Short>) -> &'static str {
-    match ended {
-        None => "accounts the media server locks are looked for again",
-        Some(Short::Silent) => {
-            "the media server does not answer, so an account it locked for wrong passwords is \
-             not let in again until it does"
-        }
-        Some(Short::Unkept) => {
-            "the record of locked accounts cannot be written, so none is let in again"
-        }
-    }
-}
-
-/// The configuration directory, as the place the record of locks is kept.
-struct Records<'a>(&'a Path);
-
-impl Keeping for Records<'_> {
-    async fn keep(&self, locks: &Locks) -> bool {
-        recorded(self.0, File::Locks, &locks.written()).await
-    }
-}
-
-/// One look at `at` for accounts the media server locked, and why it ended early where it
-/// did. Where no key or certificate pin is held there is no server to ask, and nothing is
-/// done.
-///
-/// A record that cannot be read is set aside and never taken for an empty one; where it
-/// cannot be set aside, no lock is taken over. An account whose invitation cannot be told to
-/// be declined or taken back stays off.
-pub(crate) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
-    let _recording = service.recording.lock().await;
-    let config = &service.settings.config;
-    let Some(server) = media_server(&service.settings).await else {
-        return Ok(());
-    };
-    let locks = match record(config, File::Locks, Locks::read).await {
-        Ok(locks) => locks,
-        Err(unreadable) => fresh(config, File::Locks, &unreadable, at)
-            .await
-            .then(Locks::default)
-            .ok_or(Short::Unkept)?,
-    };
-    let table = record(config, File::Table, known).await;
-    let (_, refusals) = files(config).await;
-    let lapses = record(config, File::Lapses, Lapses::read).await;
-    let doubted = doubt(config, &lapses, &refusals).await.is_some();
-    let refusals = refusals.unwrap_or_default();
-    let lapses = lapses.unwrap_or_default();
-    let closed = |account: &str| {
-        let Ok(Some(table)) = &table else {
-            return table.is_ok().then_some(false);
-        };
-        let mut offered = table
-            .invitations
-            .iter()
-            .filter(|one| normalised(&one.account) == normalised(account))
-            .peekable();
-        if offered.peek().is_some() && doubted {
-            return None;
-        }
-        Some(
-            offered.any(|one| refusals.of(&one.token).is_some() || lapses.of(&one.token).is_some()),
-        )
-    };
-    let records = Records(config);
-    let (locks, ended) = crate::locking::passed(at, locks, &server, &records, closed).await;
-    let noted = locks.clone().answered(ended != Err(Short::Silent), at);
-    if noted != locks && !records.keep(&noted).await {
-        return Err(Short::Unkept);
-    }
-    ended
-}
-
-/// The core's table as `text` holds it, told apart from one never written.
-fn known(text: &str) -> Result<Option<Table>, Unreadable> {
-    Table::read(text).map(Some)
 }
 
 /// Whether the record `file`, which is `unreadable`, was set aside so a fresh one can be

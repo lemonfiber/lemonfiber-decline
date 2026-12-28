@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::decline::File;
 use super::shape::{formatted, read, written};
 use super::Unreadable;
+use crate::jellyfin::normalised;
 
 /// The shape of [`Locks`] this build reads and writes.
 pub(crate) const FORMAT: u32 = 1;
@@ -161,6 +162,18 @@ impl Locks {
     pub(crate) fn answered(mut self, answered: bool, at: u64) -> Self {
         self.unlooked_since = (!answered).then(|| self.unlooked_since.unwrap_or(at));
         self
+    }
+
+    /// What the hold on `account` set aside, where one stands.
+    pub(crate) fn aside(&self, account: &str) -> Option<&SetAside> {
+        self.kept
+            .iter()
+            .rev()
+            .filter(|lock| normalised(&lock.account) == normalised(account))
+            .find_map(|lock| match &lock.standing {
+                Standing::Taking(aside) | Standing::Held(aside) => Some(aside),
+                _ => None,
+            })
     }
 
     /// Every lock something is left to do for, an administrator's first.

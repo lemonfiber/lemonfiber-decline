@@ -18,7 +18,7 @@ use std::future::Future;
 
 use crate::formats::decline::{Claimed, Invitation, Lapse, Lapses, Left, Outcome, Refusals, Table};
 
-use crate::jellyfin::{normalised, Account, Server};
+use crate::jellyfin::{normalised, Account, By, Server};
 
 /// How far a pass may go in taking an invitation back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,9 +91,6 @@ where
     if account.administrator {
         return Some(Outcome::Left(Left::Administrator));
     }
-    if account.disabled {
-        return Some(Outcome::Left(Left::Disabled));
-    }
     if account.id.as_deref().map(normalised) != Some(normalised(&invitation.account)) {
         return None;
     }
@@ -101,7 +98,7 @@ where
     if !still_named(&fresh, invitation) {
         return Some(Outcome::Left(Left::Reoffered));
     }
-    if account.signed_in_by.is_some()
+    if account.signed_in_by == By::Another
         || (fresh.claimed == Claimed::HasPassword && account.has_password == Some(true))
     {
         return Some(Outcome::Left(Left::Claimed));
@@ -114,6 +111,9 @@ where
         Ok(false) => true,
         Err(_) => false,
     };
+    if account.disabled {
+        return Some(Outcome::Left(Left::Disabled));
+    }
     if unclaimed && taking == Taking::Whole && removable(&account, fresh.claimed) {
         server
             .remove(&invitation.account)
@@ -139,14 +139,15 @@ fn still_named(fresh: &Table, invitation: &Invitation) -> bool {
 
 /// Whether an account, already known to be unclaimed since the issue time, switched on,
 /// no administrator and the one the table names, may be removed: nobody was ever seen
-/// in it, and it has no password by the line's own way of saying so.
+/// in it, it has no password by the line's own way of saying so, and what signs it in is
+/// known.
 fn removable(account: &Account, claimed: Claimed) -> bool {
     let passwordless = match claimed {
         Claimed::HasPassword => account.has_password == Some(false),
         Claimed::OwnWrites => true,
         Claimed::Unknown => false,
     };
-    passwordless && !account.seen
+    passwordless && !account.seen && account.signed_in_by == By::Own
 }
 
 #[cfg(test)]

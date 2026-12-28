@@ -18,6 +18,7 @@ use super::{answers_ok, lapsing, now, passed, routes, Service};
 use crate::limit::Limit;
 use crate::settings::Settings;
 
+mod living;
 mod locking;
 
 /// A configuration directory of its own, removed when dropped.

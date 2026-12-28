@@ -7,14 +7,20 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use super::super::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
-use super::{now, served, service, Config, NOWHERE};
-use crate::formats::decline::{File, Refusal, Refusals, TokenHash};
+use super::super::looking::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
+use super::super::passed;
+use super::{asked, now, served, service, Config, NOWHERE};
+use crate::formats::decline::{
+    Claimed, File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
+};
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::limit::Limit;
 use crate::locking::Short;
 
 type Policy = Arc<Mutex<Value>>;
+
+/// The provider the media server signs its own accounts in by.
+pub(super) const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 
 /// A media server that locked the account `known` at `fell`, and takes its policy as written.
 fn house(config: &Config, fell: u64) -> (String, Policy) {
@@ -23,7 +29,7 @@ fn house(config: &Config, fell: u64) -> (String, Policy) {
         "IsDisabled": true,
         "InvalidLoginAttemptCount": 5,
         "LoginAttemptsBeforeLockout": 5,
-        "AuthenticationProviderId": "own",
+        "AuthenticationProviderId": OWN,
     })));
     let date = crate::jellyfin::iso(fell);
     let app = Router::new()
@@ -91,7 +97,7 @@ async fn an_account_the_server_locked_is_held_and_let_in_again_after_a_quarter_o
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::Lifted));
     assert!(policy.lock().is_ok_and(|policy| {
-        policy.get("AuthenticationProviderId") == Some(&json!("own"))
+        policy.get("AuthenticationProviderId") == Some(&json!(OWN))
             && policy.get("InvalidLoginAttemptCount") == Some(&json!(0))
     }));
 }
@@ -217,4 +223,127 @@ fn each_way_a_look_ends_is_said_in_its_own_words() {
     assert!(said(None).contains("looked for again"));
     assert!(said(Some(Short::Silent)).contains("does not answer"));
     assert!(said(Some(Short::Unkept)).contains("cannot be written"));
+}
+
+/// The table naming the account `known`, its window closing at `lapses`.
+fn invited(config: &Config, lapses: u64) {
+    let table = Table::of(
+        Claimed::HasPassword,
+        vec![Invitation {
+            token: TokenHash::of("token"),
+            account: "known".to_owned(),
+            name: "Ana".to_owned(),
+            issued: lapses - 48 * 60 * 60,
+            lapses,
+        }],
+    );
+    config.write(File::Table, &table.written());
+}
+
+fn outcome(config: &Config) -> Option<Outcome> {
+    Lapses::read(&config.read(File::Lapses))
+        .ok()?
+        .of(&TokenHash::of("token"))
+        .map(|lapse| lapse.outcome)
+}
+
+/// Wrong passwords just before the window closes put the account under a hold, which is
+/// this service's own doing: the invitation is taken back all the same.
+#[tokio::test]
+async fn an_invitation_whose_window_closes_during_a_hold_is_taken_back() {
+    let config = Config::new("locked-lapsing");
+    let at = now();
+    invited(&config, at + 60);
+    let (server, policy) = house(&config, at);
+    let service = service(&config, &server, Limit::standard());
+    assert_eq!(looked(&service, at + 5).await, Ok(()));
+    assert!(!off(&policy));
+
+    assert!(passed(&service, at + 60).await);
+
+    assert_eq!(outcome(&config), Some(Outcome::SwitchedOff));
+    assert!(off(&policy));
+    assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
+    assert_eq!(standing(&config), Some(Standing::LeftOff));
+    assert!(off(&policy));
+}
+
+#[tokio::test]
+async fn an_invitation_declined_during_a_hold_is_declined_and_stays_so() {
+    let config = Config::new("locked-declining").with_invitation();
+    let at = now();
+    let (server, policy) = house(&config, at);
+    let service = service(&config, &server, Limit::standard());
+    assert_eq!(looked(&service, at + 5).await, Ok(()));
+    assert!(!off(&policy));
+
+    let (_, body, _) = asked(service.clone(), "POST", "/decline/token").await;
+
+    assert!(body.contains("You declined the invitation."), "{body}");
+    assert!(off(&policy));
+    assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
+    assert_eq!(standing(&config), Some(Standing::LeftOff));
+    assert!(off(&policy));
+}
+
+#[tokio::test]
+async fn an_invitation_past_its_window_that_nobody_claimed_is_never_let_in_again() {
+    let config = Config::new("locked-past");
+    let at = now();
+    invited(&config, at + 1);
+    let (server, policy) = house(&config, at);
+
+    let ended = looked(&service(&config, &server, Limit::standard()), at + 5).await;
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(outcome(&config), Some(Outcome::Left(Left::Disabled)));
+    assert!(off(&policy));
+    assert_eq!(standing(&config), None);
+}
+
+#[tokio::test]
+async fn a_member_whose_invitation_was_claimed_long_ago_is_let_in_again() {
+    for left in [Left::Claimed, Left::Disabled] {
+        let config = Config::new("locked-member");
+        let at = now();
+        invited(&config, at - 3_600);
+        let lapses = Lapses::default().with(Lapse {
+            token: TokenHash::of("token"),
+            account: "known".to_owned(),
+            name: "Ana".to_owned(),
+            issued: at - 3_600 - 48 * 60 * 60,
+            at: at - 3_600,
+            outcome: Outcome::Left(left),
+        });
+        config.write(File::Lapses, &lapses.written());
+        let (server, policy) = house(&config, at);
+
+        let ended = looked(&service(&config, &server, Limit::standard()), at + 5).await;
+
+        assert_eq!(ended, Ok(()), "{left:?}");
+        assert!(!off(&policy), "{left:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_that_was_switched_off_at_its_lapse_is_never_let_in_again() {
+    let config = Config::new("locked-taken");
+    let at = now();
+    invited(&config, at - 3_600);
+    let lapses = Lapses::default().with(Lapse {
+        token: TokenHash::of("token"),
+        account: "known".to_owned(),
+        name: "Ana".to_owned(),
+        issued: at - 3_600 - 48 * 60 * 60,
+        at: at - 3_600,
+        outcome: Outcome::SwitchedOff,
+    });
+    config.write(File::Lapses, &lapses.written());
+    let (server, policy) = house(&config, at);
+
+    let ended = looked(&service(&config, &server, Limit::standard()), at + 5).await;
+
+    assert_eq!(ended, Ok(()));
+    assert!(off(&policy));
+    assert_eq!(standing(&config), None);
 }

@@ -7,7 +7,7 @@
 
 use crate::formats::decline::{Invitation, Refusal, Refusals, Table, TokenHash};
 
-use crate::jellyfin::Server;
+use crate::jellyfin::{By, Server};
 
 /// Where an invitation stands, in the terms the page answers in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,7 @@ pub(crate) async fn decline(
     if account.administrator {
         return (Standing::Refused, refusals);
     }
-    if account.signed_in_by.is_some() {
+    if account.signed_in_by == By::Another {
         return (Standing::Accepted, refusals);
     }
     match server

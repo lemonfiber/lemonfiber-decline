@@ -6,7 +6,7 @@ use crate::formats::decline::{
 use serde_json::{json, Value};
 
 use super::{swept, Taking};
-use crate::jellyfin::{Account, Server, Silent};
+use crate::jellyfin::{Account, By, Server, Silent};
 
 /// A media server answering as told, and remembering every write it was asked for.
 struct Fake {
@@ -24,7 +24,7 @@ impl Fake {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
                 has_password: Some(false),
-                signed_in_by: None,
+                signed_in_by: By::Own,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -206,7 +206,7 @@ async fn an_account_another_provider_signs_in_is_left_as_claimed_whatever_is_sai
         for has_password in [None, Some(false), Some(true)] {
             let server = Fake::with(|account| {
                 account.has_password = has_password;
-                account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
+                account.signed_in_by = By::Another;
             });
 
             assert_eq!(
@@ -448,4 +448,25 @@ async fn a_declined_invitation_or_one_already_taken_back_is_not_taken_back() {
         assert_eq!(after.lapses.len(), held);
         assert!(server.written().is_empty());
     }
+}
+
+#[tokio::test]
+async fn an_account_somebody_claimed_is_left_as_claimed_even_where_it_is_switched_off() {
+    let mut server = Fake::with(|account| account.disabled = true);
+    server.claimed = Ok(true);
+
+    let outcome = outcome(&server, Claimed::HasPassword).await;
+
+    assert_eq!(outcome, Some(Outcome::Left(Left::Claimed)));
+    assert!(server.written().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_whose_sign_in_is_not_known_is_switched_off_and_never_removed() {
+    let server = Fake::with(|account| account.signed_in_by = By::Nobody);
+
+    let outcome = outcome(&server, Claimed::HasPassword).await;
+
+    assert_eq!(outcome, Some(Outcome::SwitchedOff));
+    assert_eq!(server.written(), ["disable 8c7a"]);
 }
