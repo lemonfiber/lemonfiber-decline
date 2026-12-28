@@ -2,6 +2,7 @@
 //! directory, and the shapes they share: the certificates the media server's internal TLS
 //! port may present and a token held only as its hash.
 
+pub(crate) mod claim;
 pub mod decline;
 
 pub(crate) mod lock;

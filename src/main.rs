@@ -9,6 +9,7 @@
 //! hour. It speaks `invite.decline` to the core on a
 //! port of its own.
 
+mod claiming;
 mod declining;
 mod formats;
 mod holding;

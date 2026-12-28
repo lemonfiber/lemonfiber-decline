@@ -1,6 +1,6 @@
 //! What the core and the decline service hand each other.
 //!
-//! Six files, in the service's configuration directory:
+//! Seven files, in the service's configuration directory:
 //!
 //! - [`File::Table`], the invitations it may act on, as the core applies them over
 //!   `invite.decline`. A token is held only as its hash.
@@ -12,6 +12,7 @@
 //!   and reports each as the invitation's standing.
 //! - [`File::Lapses`], what it took back when an invitation's window closed, which the
 //!   core reads over `invite.decline` and reports each as `expired`.
+//! - [`File::Claims`], who chose a password with their invitation, or began to.
 //! - [`File::Locks`], each account the media server locked for wrong passwords, and
 //!   whether it was let in again.
 //!
@@ -36,6 +37,8 @@ pub enum File {
     Refusals,
     /// What it took back when an invitation's window closed.
     Lapses,
+    /// Who chose a password with their invitation.
+    Claims,
     /// The accounts the media server locked for wrong passwords, and what came of each.
     Locks,
 }
@@ -50,6 +53,7 @@ impl File {
             Self::Pins => super::pins::FILE,
             Self::Refusals => "refusals.json",
             Self::Lapses => "lapses.json",
+            Self::Claims => "claims.json",
             Self::Locks => "locks.json",
         }
     }
