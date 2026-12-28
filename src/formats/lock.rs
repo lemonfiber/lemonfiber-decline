@@ -64,7 +64,7 @@ pub(crate) enum Standing {
 
 impl Standing {
     /// Whether nothing is left to do for it.
-    const fn over(&self) -> bool {
+    pub(crate) const fn over(&self) -> bool {
         !matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
     }
 }
@@ -89,6 +89,26 @@ pub(crate) struct Lock {
     pub(crate) refused_since: Option<u64>,
 }
 
+impl Lock {
+    /// This unfinished lock, its account locked again as `newer` tells: to be held anew from
+    /// then on, with what this one set aside.
+    fn fallen_again(self, newer: Self) -> Self {
+        let standing = match self.standing {
+            Standing::Held(aside) => Standing::Taking(aside),
+            other => other,
+        };
+        Self {
+            name: newer.name.or(self.name),
+            administrator: newer.administrator || self.administrator,
+            at: newer.at.max(self.at),
+            until: newer.until.max(self.until),
+            standing,
+            refused_since: self.refused_since,
+            account: self.account,
+        }
+    }
+}
+
 /// An entry of a lock in the server's log that could not be read whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Blurred {
@@ -101,27 +121,21 @@ pub(crate) struct Blurred {
 /// How far into the server's log the service has looked.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Seen {
-    /// The moment of the last lock entry seen, in seconds since the Unix epoch.
+    /// The moment every entry before which was looked at, in seconds since the Unix epoch.
     pub(crate) at: u64,
-    /// Every lock entry seen of that moment, by the server's number for it.
+    /// Every lock entry looked at from that moment on, by the server's number for it.
     pub(crate) entries: Vec<u64>,
 }
 
 impl Seen {
     /// Whether the entry `number` of the moment `at` was looked at.
     pub(crate) fn holds(&self, number: u64, at: u64) -> bool {
-        at < self.at || (at == self.at && self.entries.contains(&number))
+        at < self.at || self.entries.contains(&number)
     }
 
-    /// This, with the entry `number` of the moment `at` looked at too.
-    fn with(mut self, number: u64, at: u64) -> Self {
-        if at > self.at {
-            return Self {
-                at,
-                entries: vec![number],
-            };
-        }
-        if at == self.at && !self.entries.contains(&number) {
+    /// This, with the entry `number` looked at too.
+    fn with(mut self, number: u64) -> Self {
+        if !self.entries.contains(&number) {
             self.entries.push(number);
         }
         self
@@ -161,13 +175,35 @@ impl Default for Locks {
 }
 
 impl Locks {
-    /// These, with the entry `number` of the moment `at` looked at and `lock`, where it is
-    /// one, recorded.
+    /// These, with the entry `number` looked at and `lock`, where it is one, recorded.
+    ///
+    /// An account has one unfinished lock at most: where one is left to do, `lock` is that one
+    /// fallen again, which moves its time on and keeps what was set aside.
     #[must_use]
-    pub(crate) fn looked_at(mut self, number: u64, at: u64, lock: Option<Lock>) -> Self {
-        self.seen = self.seen.with(number, at);
-        self.kept.extend(lock);
+    pub(crate) fn looked_at(mut self, number: u64, lock: Option<Lock>) -> Self {
+        self.seen = self.seen.with(number);
+        if let Some(lock) = lock {
+            let left = self.left_place(&lock.account);
+            let lock = match left.map(|place| self.kept.remove(place)) {
+                Some(before) => before.fallen_again(lock),
+                None => lock,
+            };
+            self.kept.push(lock);
+        }
         self
+    }
+
+    /// Where the unfinished lock of `account` is among those kept, if it has one.
+    fn left_place(&self, account: &str) -> Option<usize> {
+        let account = normalised(account);
+        self.kept
+            .iter()
+            .position(|one| !one.standing.over() && normalised(&one.account) == account)
+    }
+
+    /// The unfinished lock of `account` as it stands, if it has one.
+    pub(crate) fn left(&self, account: &str) -> Option<Lock> {
+        self.kept.get(self.left_place(account)?).cloned()
     }
 
     /// These, the lock of `account` that fell at `at` standing as `standing`.

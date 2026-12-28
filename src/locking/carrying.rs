@@ -16,23 +16,28 @@ const DISABLED: &str = "IsDisabled";
 
 /// How a lock that fell at `at` on an account that is off, its policy `policy`, stands at
 /// `now`: about to be held where it is fresh and the wrong passwords counted explain it.
-fn judged(now: u64, at: u64, policy: &Value) -> Standing {
+/// `known` is what an earlier hold on it set aside.
+fn judged(now: u64, at: u64, policy: &Value, known: Option<&SetAside>) -> Standing {
     match now.checked_sub(at) {
         None => Standing::NotTold(Untold::Ahead),
         Some(age) if age > FRESH_FOR => Standing::NotTold(Untold::Late),
-        Some(_) => explained(policy).map_or(Standing::NotTold(Untold::Uncounted), Standing::Taking),
+        Some(_) => {
+            explained(policy, known).map_or(Standing::NotTold(Untold::Uncounted), Standing::Taking)
+        }
     }
 }
 
 /// What a hold sets aside of `policy`, where the wrong passwords it counts reach the number
-/// it allows and that is more than none.
-fn explained(policy: &Value) -> Option<SetAside> {
+/// it allows and that is more than none. Where nobody signs it in, that is the provider
+/// `known` from the hold that did it, and never the one that takes no password.
+fn explained(policy: &Value, known: Option<&SetAside>) -> Option<SetAside> {
     let number = |field: &str| policy.get(field).and_then(Value::as_i64);
     let allowed = number(ALLOWED).filter(|allowed| *allowed > 0)?;
     let provider = policy
         .get(PROVIDER)
         .and_then(Value::as_str)
-        .filter(|provider| !provider.is_empty() && !nobody(provider))?;
+        .filter(|provider| !provider.is_empty() && !nobody(provider))
+        .or_else(|| holds(policy).then_some(known?.provider.as_str()))?;
     (number(COUNTED)? >= allowed).then(|| SetAside {
         provider: provider.to_owned(),
         allowed,
@@ -61,10 +66,16 @@ pub(super) fn carried_on(
         (standing, lifted(policy, aside))
     };
     match &lock.standing {
-        Standing::Taking(aside) if holds(policy) && lock.until > now => {
-            (Standing::Held(aside.clone()), None)
+        Standing::Taking(aside) if holds(policy) => {
+            let fell = account.disabled && closed == Some(false);
+            match fell.then(|| judged(now, lock.at, policy, Some(aside))) {
+                Some(Standing::Taking(aside)) => {
+                    (Standing::Held(aside), Some(held(policy.clone())))
+                }
+                _ if lock.until > now => (Standing::Held(aside.clone()), None),
+                _ => over(aside),
+            }
         }
-        Standing::Taking(aside) if holds(policy) => over(aside),
         Standing::Seen | Standing::Taking(_) if account.disabled && closed == Some(true) => {
             (Standing::LeftOff, None)
         }
@@ -72,7 +83,7 @@ pub(super) fn carried_on(
             (Standing::NotTold(Untold::Unread), None)
         }
         Standing::Seen | Standing::Taking(_) if account.disabled => {
-            match judged(now, lock.at, policy) {
+            match judged(now, lock.at, policy, None) {
                 Standing::Taking(aside) => (Standing::Held(aside), Some(held(policy.clone()))),
                 untold => (untold, None),
             }

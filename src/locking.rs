@@ -14,7 +14,7 @@
 
 use serde_json::Value;
 
-use crate::formats::lock::{Lock, Locks, Standing, Untold};
+use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
 use crate::jellyfin::{normalised, Account, By, Server, Silent};
 
 mod carrying;
@@ -27,6 +27,10 @@ const HELD_FOR: u64 = 15 * 60;
 /// How old a lock may be to be taken over, in seconds: longer ago, somebody may have
 /// switched the account off in its place unseen.
 const FRESH_FOR: u64 = 2 * 60;
+
+/// How long a stretch of the server's log is read again at every look, in seconds: what it
+/// writes down late, or by a clock that was set back, is met all the same.
+const READ_AGAIN: u64 = 60 * 60;
 
 /// The provider that takes no password, which the server itself brings.
 pub(crate) const NOBODY: &str = "Jellyfin.Server.Implementations.Users.InvalidAuthProvider";
@@ -45,8 +49,11 @@ pub(crate) struct Entry {
 /// Why the media server did not do what one call asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Not {
-    /// It did not answer at all, so nothing else will be answered either.
+    /// It did not answer, or answered that it is not ready, so nothing else will be answered
+    /// either.
     Answered,
+    /// It refuses the key this service holds, so it will refuse everything else too.
+    Keyed,
     /// It answered this one with a refusal, or with what cannot be read.
     Given,
 }
@@ -78,10 +85,23 @@ pub(crate) trait Keeping {
 pub(crate) enum Short {
     /// The media server did not answer.
     Silent,
+    /// The media server refuses the key this service holds.
+    Keyless,
     /// The media server would not say which accounts it locked.
     Refused,
     /// The record could not be written, so nothing more was taken over.
     Unkept,
+}
+
+impl Short {
+    /// Why a pass ends on `not`, where it does: on what holds for every account.
+    const fn of(not: Not) -> Option<Self> {
+        match not {
+            Not::Answered => Some(Self::Silent),
+            Not::Keyed => Some(Self::Keyless),
+            Not::Given => None,
+        }
+    }
 }
 
 /// The locks as a pass left them, and why it ended early where it did.
@@ -115,23 +135,31 @@ pub(crate) async fn passed(
     }
     let listed = match server.locked_since(locks.seen.at).await {
         Ok(listed) => listed,
-        Err(Not::Answered) => return (locks, Err(Short::Silent)),
-        Err(Not::Given) => return (locks, Err(Short::Refused)),
+        Err(not) => return (locks, Err(Short::of(not).unwrap_or(Short::Refused))),
     };
     let blurred = listed.iter().filter_map(|one| one.as_ref().err());
     let noted = blurred.fold(locks.clone(), |locks, number| locks.blurred(*number, now));
     if noted != locks {
         (locks, ended) = kept(noted, keeping).await;
     }
+    let from = now.saturating_sub(READ_AGAIN);
     let mut entries: Vec<Entry> = listed.into_iter().filter_map(Result::ok).collect();
     entries.sort_by_key(|entry| (entry.at, entry.number));
-    for entry in entries {
+    for entry in &entries {
         if ended.is_err() {
-            break;
+            return (locks, ended);
         }
         if !locks.seen.holds(entry.number, entry.at) {
-            (locks, ended) = met(now, locks, &entry, server, keeping, &closed).await;
+            (locks, ended) = met(now, locks, entry, server, keeping, &closed).await;
         }
+    }
+    if ended.is_ok() && locks.seen.at.saturating_add(READ_AGAIN) < from {
+        let after = entries.iter().filter(|entry| entry.at >= from);
+        locks.seen = Seen {
+            at: from,
+            entries: after.map(|entry| entry.number).collect(),
+        };
+        return kept(locks, keeping).await;
     }
     (locks, ended)
 }
@@ -147,8 +175,7 @@ async fn reconciled(
 ) -> Passed {
     let shut = match server.shut().await {
         Ok(shut) => shut,
-        Err(Not::Answered) => return (locks, Err(Short::Silent)),
-        Err(Not::Given) => return (locks, Ok(())),
+        Err(not) => return (locks, Short::of(not).map_or(Ok(()), Err)),
     };
     for account in shut {
         let Some(id) = account.id.as_deref().map(normalised) else {
@@ -179,10 +206,10 @@ async fn met(
     keeping: &impl Keeping,
     closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
-    let read = match server.account_of(&entry.account).await {
-        Err(Not::Answered) => return (locks, Err(Short::Silent)),
-        read => read,
-    };
+    let read = server.account_of(&entry.account).await;
+    if let Some(short) = read.as_ref().err().copied().and_then(Short::of) {
+        return (locks, Err(short));
+    }
     let about = read.as_ref().ok().and_then(Option::as_ref);
     let lock = Lock {
         account: entry.account.clone(),
@@ -193,16 +220,16 @@ async fn met(
         standing: Standing::Seen,
         refused_since: None,
     };
-    let looked = |lock| locks.clone().looked_at(entry.number, entry.at, lock);
+    let looked = |lock| locks.clone().looked_at(entry.number, lock);
     let closed = closed(&entry.account, entry.at);
     let is_off = |account: &Account| account.disabled && answers_for(account, &entry.account);
     if read.is_ok() && (closed == Some(true) || !about.is_some_and(is_off)) {
         return keep_or(locks.clone(), looked(None), keeping).await;
     }
-    let (recorded, ended) = keep_or(locks.clone(), looked(Some(lock.clone())), keeping).await;
-    if ended.is_err() {
+    let (recorded, ended) = keep_or(locks.clone(), looked(Some(lock)), keeping).await;
+    let Some(lock) = recorded.left(&entry.account).filter(|_| ended.is_ok()) else {
         return (recorded, ended);
-    }
+    };
     stepped(now, recorded, &lock, (read, closed), server, keeping).await
 }
 
@@ -246,10 +273,11 @@ async fn stepped(
         }
     }
     if let Some(policy) = policy {
-        match server.rewrite(&lock.account, policy).await {
-            Ok(()) => {}
-            Err(Not::Answered) => return (locks, Err(Short::Silent)),
-            Err(Not::Given) => return refused(now, locks, lock, keeping).await,
+        if let Err(not) = server.rewrite(&lock.account, policy).await {
+            return match Short::of(not) {
+                Some(short) => (locks, Err(short)),
+                None => refused(now, locks, lock, keeping).await,
+            };
         }
     }
     let after = locks.refused(&lock.account, false, now);
@@ -280,7 +308,8 @@ async fn kept(locks: Locks, keeping: &impl Keeping) -> Passed {
 }
 
 /// Every lock in `locks` something is left to do for carried on: one seen or about to be held
-/// is held or given up, and one whose time is over at `now` is lifted.
+/// is held or given up, and one whose time is over at `now` is lifted. Each is taken as it
+/// stands when its turn comes.
 async fn finished(
     now: u64,
     mut locks: Locks,
@@ -289,13 +318,16 @@ async fn finished(
     closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
     for lock in locks.unfinished() {
+        let Some(lock) = locks.left(&lock.account) else {
+            continue;
+        };
         if matches!(lock.standing, Standing::Held(_)) && lock.until > now {
             continue;
         }
-        let read = match server.account_of(&lock.account).await {
-            Err(Not::Answered) => return (locks, Err(Short::Silent)),
-            read => read,
-        };
+        let read = server.account_of(&lock.account).await;
+        if let Some(short) = read.as_ref().err().copied().and_then(Short::of) {
+            return (locks, Err(short));
+        }
         let closed = closed(&lock.account, lock.at);
         let ended;
         (locks, ended) = stepped(now, locks, &lock, (read, closed), server, keeping).await;
@@ -340,7 +372,7 @@ impl<S: Server> Server for Beneath<'_, S> {
         }))
     }
 
-    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Silent> {
+    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Not> {
         self.server.claimed_since(id, since).await
     }
 

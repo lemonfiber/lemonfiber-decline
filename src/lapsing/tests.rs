@@ -7,11 +7,12 @@ use serde_json::{json, Value};
 
 use super::{swept, Taking};
 use crate::jellyfin::{Account, By, Server, Silent};
+use crate::locking::Not;
 
 /// A media server answering as told, and remembering every write it was asked for.
 struct Fake {
     account: Result<Option<Account>, Silent>,
-    claimed: Result<bool, Silent>,
+    claimed: Result<bool, Not>,
     writing: Result<(), Silent>,
     written: Mutex<Vec<String>>,
 }
@@ -57,8 +58,8 @@ impl Server for Fake {
         self.account.clone()
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+        self.claimed
     }
 
     async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
@@ -318,11 +319,13 @@ async fn a_server_that_does_not_answer_is_asked_again_on_the_next_pass() {
 #[tokio::test]
 async fn an_account_whose_claim_cannot_be_read_is_switched_off_and_kept() {
     for claimed in [Claimed::HasPassword, Claimed::OwnWrites] {
-        let mut unsure = Fake::untouched();
-        unsure.claimed = Err(Silent);
+        for not in [Not::Answered, Not::Given] {
+            let mut unsure = Fake::untouched();
+            unsure.claimed = Err(not);
 
-        assert_eq!(outcome(&unsure, claimed).await, Some(Outcome::SwitchedOff));
-        assert_eq!(unsure.written(), vec!["disable 8c7a".to_owned()]);
+            assert_eq!(outcome(&unsure, claimed).await, Some(Outcome::SwitchedOff));
+            assert_eq!(unsure.written(), vec!["disable 8c7a".to_owned()]);
+        }
     }
 }
 
@@ -432,12 +435,34 @@ async fn an_account_whose_sign_in_is_not_known_is_switched_off_and_never_removed
     assert_eq!(server.written(), ["disable 8c7a"]);
 }
 
-/// Somebody was in it, so it may be theirs: it is judged once the server's log can be read.
+/// Somebody was in it, so it may be theirs: a server that does not answer is waited for, for
+/// an hour, and one that answers and does not say is not, as a reset nobody took up opens to
+/// whoever knows its name.
 #[tokio::test]
-async fn an_account_somebody_was_in_waits_where_its_claim_cannot_be_read() {
-    let mut server = Fake::with(|account| account.seen = true);
-    server.claimed = Err(Silent);
+async fn an_account_somebody_was_in_waits_an_hour_for_a_server_that_does_not_answer() {
+    let table = table(Claimed::HasPassword);
+    for (now, not, outcome) in [
+        (2_000, Not::Answered, None),
+        (2_000 + 3_599, Not::Answered, None),
+        (2_000 + 3_599, Not::Keyed, None),
+        (2_000 + 3_600, Not::Answered, Some(Outcome::SwitchedOff)),
+        (2_000, Not::Given, Some(Outcome::SwitchedOff)),
+    ] {
+        let mut server = Fake::with(|account| account.seen = true);
+        server.claimed = Err(not);
 
-    assert_eq!(outcome(&server, Claimed::HasPassword).await, None);
-    assert!(server.written().is_empty());
+        let lapses = pass(
+            now,
+            &table,
+            &Refusals::default(),
+            Lapses::default(),
+            &server,
+            Some(table.clone()),
+        )
+        .await;
+
+        let came = lapses.of(&TokenHash::of("token")).map(|one| one.outcome);
+        assert_eq!(came, outcome, "{now}");
+        assert_eq!(server.written().is_empty(), outcome.is_none(), "{now}");
+    }
 }

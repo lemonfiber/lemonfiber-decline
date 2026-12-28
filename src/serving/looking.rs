@@ -52,6 +52,10 @@ pub(super) const fn said(ended: Option<Short>) -> &'static str {
             "the media server does not answer, so an account it locked for wrong passwords is \
              not let in again until it does"
         }
+        Some(Short::Keyless) => {
+            "the media server refuses the key this service holds, so an account it locked for wrong \
+             passwords is not let in again until lemonfiber hands it another"
+        }
         Some(Short::Refused) => {
             "the media server answers and will not say which accounts it locked, so no new one is \
              let in again"
@@ -102,7 +106,7 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
     for line in passed_by(&before, &locks) {
         eprintln!("decline: {line}");
     }
-    let answered = !matches!(ended, Err(Short::Silent | Short::Refused));
+    let answered = !matches!(ended, Err(Short::Silent | Short::Keyless | Short::Refused));
     let noted = locks.clone().answered(answered, at);
     if noted != locks && !records.keep(&noted).await {
         return Err(Short::Unkept);
@@ -115,7 +119,9 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
 /// of its log that could not be read.
 pub(super) fn passed_by(before: &Locks, after: &Locks) -> Vec<String> {
     let was = |lock: &Lock| {
-        let same = |one: &&Lock| one.account == lock.account && one.at == lock.at;
+        let same = |one: &&Lock| {
+            one.account == lock.account && (one.at == lock.at || !one.standing.over())
+        };
         before.kept.iter().find(same)
     };
     let mut said = Vec::new();

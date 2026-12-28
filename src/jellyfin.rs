@@ -7,6 +7,7 @@
 //! or the server itself locked; nothing a browser sends is passed through.
 
 use lemonfiber_pinned::Https;
+use reqwest::StatusCode;
 use serde_json::Value;
 
 use crate::formats::decline::Key;
@@ -66,8 +67,9 @@ pub(crate) trait Server {
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent>;
 
     /// Whether the account `id`'s password moved after `since`, in seconds since the
-    /// Unix epoch: a claim, by the server's own record of it.
-    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Silent>;
+    /// Unix epoch: a claim, by the server's own record of it. Where that record no longer
+    /// reaches back to `since`, it does not say.
+    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Not>;
 
     /// Write `policy` back for the account `id`, with `IsDisabled` set.
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent>;
@@ -85,6 +87,16 @@ pub(crate) struct Jellyfin {
     /// The client every call is made with.
     pub(crate) client: reqwest::Client,
 }
+
+/// Where the server answers with its log.
+const LOG: &str = "/System/ActivityLog/Entries";
+
+/// How many entries of the server's log are asked for at once.
+const PAGE: usize = 500;
+
+/// How many times it is asked for more of them before the log counts as one that cannot be
+/// read whole.
+const PAGES: usize = 200;
 
 /// What the server calls a password being set on an account, or taken off it.
 const PASSWORD_MOVED: &str = "UserPasswordChanged";
@@ -123,13 +135,60 @@ impl Jellyfin {
             .send()
             .await
             .map_err(|_| Not::Answered)?;
-        if answer.status() == reqwest::StatusCode::NOT_FOUND {
+        if answer.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        if !answer.status().is_success() {
-            return Err(Not::Given);
-        }
+        succeeded(&answer)?;
         answer.json().await.map(Some).map_err(|_| Not::Given)
+    }
+
+    /// `limit` entries of the server's log `asked` for, newest first, from the one numbered
+    /// `start` on, and how many there are in all.
+    async fn page(
+        &self,
+        asked: &[(&str, &str)],
+        start: usize,
+        limit: usize,
+    ) -> Result<(Vec<Value>, usize), Not> {
+        let (start, limit) = (start.to_string(), limit.to_string());
+        let mut query = asked.to_vec();
+        query.extend([("startIndex", start.as_str()), ("limit", limit.as_str())]);
+        let mut page = self.get(LOG, &query).await?.ok_or(Not::Given)?;
+        let total = page.get("TotalRecordCount").and_then(Value::as_u64);
+        let total = total.and_then(|total| usize::try_from(total).ok());
+        match (page.get_mut("Items").map(Value::take), total) {
+            (Some(Value::Array(items)), Some(total)) => Ok((items, total)),
+            _ => Err(Not::Given),
+        }
+    }
+
+    /// Every entry of the server's log `asked` for: it gives a hundred at a time where no
+    /// number is named, and says nothing of the rest.
+    async fn logged(&self, asked: &[(&str, &str)]) -> Result<Vec<Value>, Not> {
+        let mut entries = Vec::new();
+        for _ in 0..PAGES {
+            let (items, total) = self.page(asked, entries.len(), PAGE).await?;
+            let none = items.is_empty();
+            entries.extend(items);
+            if entries.len() >= total {
+                return Ok(entries);
+            }
+            if none {
+                break;
+            }
+        }
+        Err(Not::Given)
+    }
+
+    /// Whether the server's log still holds an entry from before `since`. It is cut at its old
+    /// end alone, so where it does, nothing since then was cut from it.
+    async fn log_reaches_before(&self, since: u64) -> Result<bool, Not> {
+        let (_, total) = self.page(&[], 0, 1).await?;
+        let Some(last) = total.checked_sub(1) else {
+            return Ok(false);
+        };
+        let (oldest, _) = self.page(&[], last, 1).await?;
+        Ok(oldest.last().and_then(dated).is_some_and(|at| at < since))
     }
 
     /// The account `id`, and why there is none to read where there is not.
@@ -158,13 +217,17 @@ impl Server for Jellyfin {
         Ok(self.read(id).await?)
     }
 
-    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Silent> {
+    async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Not> {
         let from = iso(since);
-        let entries = self
-            .get("/System/ActivityLog/Entries", &[("minDate", from.as_str())])
-            .await?
-            .ok_or(Silent)?;
-        claimed(&entries, id, since).ok_or(Silent)
+        let asked = [("hasUserId", "true"), ("minDate", from.as_str())];
+        if claimed(&self.logged(&asked).await?, id, since) {
+            return Ok(true);
+        }
+        if self.log_reaches_before(since).await? {
+            Ok(false)
+        } else {
+            Err(Not::Given)
+        }
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
@@ -187,11 +250,7 @@ impl Locking for Jellyfin {
     async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
         let from = iso(since);
         let asked = [("type", LOCKED_OUT), ("minDate", from.as_str())];
-        let entries = self
-            .get("/System/ActivityLog/Entries", &asked)
-            .await?
-            .ok_or(Not::Given)?;
-        locked(&entries).ok_or(Not::Given)
+        Ok(locked(&self.logged(&asked).await?))
     }
 
     async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
@@ -218,19 +277,23 @@ impl Locking for Jellyfin {
     }
 }
 
-/// Whether the server took a write.
+/// Whether the server did what a call asked, and why not: a gateway's answer or one that it is
+/// not ready stands for no answer, and one that it does not know the key for the key's.
 fn succeeded(answer: &reqwest::Response) -> Result<(), Not> {
-    if answer.status().is_success() {
-        Ok(())
-    } else {
-        Err(Not::Given)
+    match answer.status() {
+        status if status.is_success() => Ok(()),
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
+            Err(Not::Answered)
+        }
+        StatusCode::UNAUTHORIZED => Err(Not::Keyed),
+        _ => Err(Not::Given),
     }
 }
 
 /// The account a `/Users/{id}` answer describes.
 fn account(user: &Value) -> Option<Account> {
     let policy = user.get("Policy")?.clone();
-    let dated = |field: &str| {
+    let marked = |field: &str| {
         user.get(field)
             .and_then(Value::as_str)
             .is_some_and(|date| !date.is_empty())
@@ -242,7 +305,7 @@ fn account(user: &Value) -> Option<Account> {
             .get("AuthenticationProviderId")
             .and_then(Value::as_str)
             .map_or(By::Own, By::named),
-        seen: dated("LastLoginDate") || dated("LastActivityDate"),
+        seen: marked("LastLoginDate") || marked("LastActivityDate"),
         administrator: policy.get("IsAdministrator")?.as_bool()?,
         disabled: policy
             .get("IsDisabled")
@@ -252,32 +315,29 @@ fn account(user: &Value) -> Option<Account> {
     })
 }
 
-/// Whether `entries` record the account `id`'s password moving after `since`, or nothing
-/// where they hold no list of entries.
+/// Whether `entries` record the account `id`'s password moving after `since`.
 ///
 /// A password moving on the account at a time that cannot be read counts as a claim:
 /// the server was asked only for entries since `since`, and an account is never taken
 /// for unclaimed on doubt.
-fn claimed(entries: &Value, id: &str, since: u64) -> Option<bool> {
-    let items = entries.get("Items").and_then(Value::as_array)?;
-    Some(items.iter().any(|entry| {
+fn claimed(entries: &[Value], id: &str, since: u64) -> bool {
+    entries.iter().any(|entry| {
         entry.get("Type").and_then(Value::as_str) == Some(PASSWORD_MOVED)
             && entry.get("UserId").and_then(Value::as_str).map(normalised) == Some(normalised(id))
-            && entry
-                .get("Date")
-                .and_then(Value::as_str)
-                .and_then(seconds)
-                .is_none_or(|at| at > since)
-    }))
+            && dated(entry).is_none_or(|at| at > since)
+    })
 }
 
-/// Every entry of an account the server locked, or nothing where they hold no list of
-/// entries. One that cannot be read whole stands as the server's number for it, where that
-/// can be read: a lock is never passed over unsaid.
-fn locked(entries: &Value) -> Option<Vec<Result<Entry, Option<u64>>>> {
+/// When the server wrote `entry` down, in seconds since the Unix epoch.
+fn dated(entry: &Value) -> Option<u64> {
+    seconds(entry.get("Date").and_then(Value::as_str)?)
+}
+
+/// Every one of `entries` of an account the server locked. One that cannot be read whole
+/// stands as the server's number for it, where that can be read: a lock is never passed over
+/// unsaid.
+fn locked(entries: &[Value]) -> Vec<Result<Entry, Option<u64>>> {
     entries
-        .get("Items")
-        .and_then(Value::as_array)?
         .iter()
         .filter(|entry| entry.get("Type").and_then(Value::as_str) == Some(LOCKED_OUT))
         .map(|entry| {
@@ -286,12 +346,11 @@ fn locked(entries: &Value) -> Option<Vec<Result<Entry, Option<u64>>>> {
                 Some(Entry {
                     number: number?,
                     account: normalised(entry.get("UserId").and_then(Value::as_str)?),
-                    at: seconds(entry.get("Date").and_then(Value::as_str)?)?,
+                    at: dated(entry)?,
                 })
             };
             whole().ok_or(number)
         })
-        .map(Some)
         .collect()
 }
 

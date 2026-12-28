@@ -5,11 +5,12 @@ use serde_json::{json, Value};
 
 use super::{decline, standing, Standing};
 use crate::jellyfin::{Account, By, Server, Silent};
+use crate::locking::Not;
 
 /// A media server answering as told, and remembering what it was asked to disable.
 struct Fake {
     account: Result<Option<Account>, Silent>,
-    claimed: Result<bool, Silent>,
+    claimed: Result<bool, Not>,
     disabling: Result<(), Silent>,
     disabled: Mutex<Vec<String>>,
 }
@@ -45,8 +46,8 @@ impl Server for Fake {
         self.account.clone()
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+        self.claimed
     }
 
     async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
@@ -203,7 +204,7 @@ async fn a_silent_server_declines_nothing_at_any_step() {
             ..Fake::holding(false, false)
         },
         Fake {
-            claimed: Err(Silent),
+            claimed: Err(Not::Given),
             ..Fake::holding(false, false)
         },
         Fake {

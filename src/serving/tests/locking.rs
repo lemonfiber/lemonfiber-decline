@@ -49,9 +49,9 @@ fn house(config: &Config, fell: u64) -> (String, Policy) {
         .route(
             "/System/ActivityLog/Entries",
             get(move || async move {
-                Json(json!({"Items": [
-                    {"Id": 1, "Type": "UserLockedOut", "UserId": "known", "Date": date}
-                ]}))
+                super::log(vec![
+                    json!({"Id": 1, "Type": "UserLockedOut", "UserId": "known", "Date": date}),
+                ])
             }),
         )
         .route(
@@ -229,6 +229,7 @@ fn each_way_a_look_ends_is_said_in_its_own_words() {
     assert!(said(None).contains("looked for again"));
     assert!(said(Some(Short::Silent)).contains("does not answer"));
     assert!(said(Some(Short::Refused)).contains("will not say"));
+    assert!(said(Some(Short::Keyless)).contains("refuses the key"));
     assert!(said(Some(Short::Unkept)).contains("cannot be written"));
 }
 
@@ -372,8 +373,8 @@ fn each_account_and_entry_a_look_met_is_said_once() {
     let unrecorded = Standing::NotTold(Untold::Unrecorded);
     let met = none
         .clone()
-        .looked_at(1, 1, Some(lock("ana", Standing::Seen, Some(5))))
-        .looked_at(2, 1, Some(lock("ben", unrecorded, None)))
+        .looked_at(1, Some(lock("ana", Standing::Seen, Some(5))))
+        .looked_at(2, Some(lock("ben", unrecorded, None)))
         .blurred(Some(9), 5)
         .blurred(None, 5);
 

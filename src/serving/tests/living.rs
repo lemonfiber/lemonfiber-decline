@@ -186,7 +186,7 @@ fn answering(house: &House) -> Router {
             "/System/ActivityLog/Entries",
             get(|State(house): State<House>| async move {
                 let log = house.lock().map(|house| house.log.clone());
-                Json(json!({"Items": log.unwrap_or_default()}))
+                super::log(log.unwrap_or_default())
             }),
         )
         .route(

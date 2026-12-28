@@ -27,6 +27,8 @@ struct Street {
     unread: Refused,
     unwritten: Refused,
     unlisted: Option<Not>,
+    /// What every read and write comes to, whichever account it is for.
+    down: Mutex<Option<Not>>,
 }
 
 impl Street {
@@ -52,6 +54,16 @@ impl Street {
             policies: Mutex::new(policies.collect()),
             entries: entries.collect(),
             ..Self::default()
+        }
+    }
+
+    fn down(&self) -> Option<Not> {
+        self.down.lock().ok().and_then(|down| *down)
+    }
+
+    fn goes_down(&self, not: Option<Not>) {
+        if let Ok(mut down) = self.down.lock() {
+            *down = not;
         }
     }
 
@@ -100,6 +112,9 @@ impl Locking for Street {
     }
 
     async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
+        if let Some(not) = self.down() {
+            return Err(not);
+        }
         if refuses(&self.unread, id) {
             return Err(Not::Given);
         }
@@ -121,6 +136,9 @@ impl Locking for Street {
     }
 
     async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
+        if let Some(not) = self.down() {
+            return Err(not);
+        }
         if refuses(&self.unwritten, id) {
             return Err(Not::Given);
         }
@@ -254,7 +272,11 @@ async fn an_account_left_shut_by_a_lost_record_is_found_named_and_never_opened()
 
 #[tokio::test]
 async fn accounts_are_held_against_the_record_until_that_succeeded_once() {
-    for (not, ended) in [(Not::Answered, Err(Short::Silent)), (Not::Given, Ok(()))] {
+    for (not, ended) in [
+        (Not::Answered, Err(Short::Silent)),
+        (Not::Keyed, Err(Short::Keyless)),
+        (Not::Given, Ok(())),
+    ] {
         let street = Street {
             unlisted: Some(not),
             ..Street::locked(&["ana"])
@@ -270,4 +292,50 @@ async fn accounts_are_held_against_the_record_until_that_succeeded_once() {
         .pass(FELL + 5, Locks::default())
         .await;
     assert!(locks.reconciled);
+}
+
+/// A server that starts, or that no longer knows the key, says nothing of any one account.
+#[tokio::test]
+async fn a_server_that_is_not_ready_or_refuses_the_key_marks_no_account_as_refused() {
+    for (not, short) in [(Not::Answered, Short::Silent), (Not::Keyed, Short::Keyless)] {
+        let street = Street::locked(&["ana", "ben"]);
+        let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+        street.goes_down(Some(not));
+
+        let (locks, ended) = street.pass(FELL + HELD_FOR, locks).await;
+        assert_eq!(ended, Err(short));
+        assert!(locks.kept.iter().all(|one| one.refused_since.is_none()));
+
+        street.goes_down(None);
+        let (locks, _) = street.pass(FELL + HELD_FOR + 60, locks).await;
+        for name in ["ana", "ben"] {
+            assert_eq!(stands(&locks, name), Some(Standing::Lifted));
+        }
+
+        let new = Street::locked(&["ana"]);
+        new.goes_down(Some(not));
+        let (locks, ended) = new.pass(FELL + 5, Locks::default()).await;
+        assert_eq!((locks.kept.len(), ended), (0, Err(short)));
+        new.goes_down(None);
+        let (locks, _) = new.pass(FELL + 60, locks).await;
+        assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+    }
+}
+
+#[tokio::test]
+async fn a_lock_written_down_after_a_newer_one_was_met_is_met_too() {
+    let mut street = Street::locked(&["ana", "ben"]);
+    street.entries.truncate(1);
+    let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+    street.entries.push(Ok(Entry {
+        number: 2,
+        account: "ben".to_owned(),
+        at: FELL - 5,
+    }));
+
+    let (locks, _) = street.pass(FELL + 15, locks).await;
+
+    for name in ["ana", "ben"] {
+        assert!(matches!(stands(&locks, name), Some(Standing::Held(_))));
+    }
 }
