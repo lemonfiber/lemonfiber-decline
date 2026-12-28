@@ -45,7 +45,7 @@ impl Life {
         let config = Config::new(name);
         let invited = now();
         let table = Table::of(
-            Claimed::OwnWrites,
+            Claimed::HasPassword,
             vec![Invitation {
                 token: TokenHash::of("token"),
                 account: "known".to_owned(),
@@ -261,4 +261,18 @@ async fn an_invitation_nobody_took_up_is_over_whenever_the_wrong_passwords_came(
         }
         assert!(!life.config.read(File::Lapses).is_empty(), "{case}");
     }
+}
+
+/// The window of their invitation closes while a member who claimed it is held.
+#[tokio::test]
+async fn a_member_held_as_their_window_closes_is_let_in_again() {
+    let life = Life::invited("life-held-member");
+    life.claims(HOUR);
+    let wrong = 2 * DAY - 5 * MINUTE;
+
+    assert_eq!(life.locked_at(wrong).await, LET_IN_AGAIN);
+
+    life.rounds(2 * DAY + HOUR).await;
+    assert!(life.may_get_in());
+    assert_eq!(life.locked_at(10 * DAY).await, LET_IN_AGAIN);
 }

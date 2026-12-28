@@ -1,0 +1,273 @@
+//! More than one account at once: what one of them comes to holds up none of the others.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+use serde_json::{json, Value};
+
+use super::super::carrying::PROVIDER;
+use super::super::{passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
+use super::{FELL, OWN};
+use crate::formats::lock::{Locks, Standing, Untold};
+use crate::jellyfin::{Account, By};
+
+/// The accounts a call is refused for.
+type Refused = Mutex<BTreeSet<&'static str>>;
+
+/// Which call is refused: the read of an account, or the write.
+type Way = fn(&Street) -> &Refused;
+
+const WAYS: [Way; 2] = [|street| &street.unread, |street| &street.unwritten];
+
+/// A media server holding several accounts.
+#[derive(Default)]
+struct Street {
+    policies: Mutex<BTreeMap<String, Value>>,
+    entries: Vec<Result<Entry, Option<u64>>>,
+    unread: Refused,
+    unwritten: Refused,
+    unlisted: Option<Not>,
+}
+
+impl Street {
+    /// Each of `names` locked at [`FELL`], in that order.
+    fn locked(names: &[&str]) -> Self {
+        let locked = json!({
+            "IsDisabled": true,
+            "InvalidLoginAttemptCount": 5,
+            "LoginAttemptsBeforeLockout": 5,
+            "AuthenticationProviderId": OWN,
+        });
+        let policies = names
+            .iter()
+            .map(|name| ((*name).to_owned(), locked.clone()));
+        let entries = names.iter().zip(1..).map(|(name, number)| {
+            Ok(Entry {
+                number,
+                account: (*name).to_owned(),
+                at: FELL,
+            })
+        });
+        Self {
+            policies: Mutex::new(policies.collect()),
+            entries: entries.collect(),
+            ..Self::default()
+        }
+    }
+
+    fn provider(&self, name: &str) -> Value {
+        let policies = self.policies.lock().map(|all| all.clone());
+        let policy = policies.unwrap_or_default().remove(name);
+        policy
+            .and_then(|policy| policy.get(PROVIDER).cloned())
+            .unwrap_or_default()
+    }
+
+    async fn pass(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
+        passed(now, locks, self, self, |_, _| Some(false)).await
+    }
+}
+
+/// Have `which` hold `names` from now on.
+fn refuse(which: &Refused, names: &[&'static str]) {
+    if let Ok(mut held) = which.lock() {
+        *held = names.iter().copied().collect();
+    }
+}
+
+fn refuses(which: &Refused, id: &str) -> bool {
+    which.lock().is_ok_and(|held| held.contains(id))
+}
+
+fn read(id: &str, policy: Value) -> Account {
+    Account {
+        id: Some(id.to_owned()),
+        name: Some(id.to_owned()),
+        signed_in_by: policy
+            .get(PROVIDER)
+            .and_then(Value::as_str)
+            .map_or(By::Own, By::named),
+        seen: true,
+        administrator: false,
+        disabled: policy.get("IsDisabled") == Some(&json!(true)),
+        policy,
+    }
+}
+
+impl Locking for Street {
+    async fn locked_since(&self, _since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
+        Ok(self.entries.clone())
+    }
+
+    async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
+        if refuses(&self.unread, id) {
+            return Err(Not::Given);
+        }
+        let policies = self.policies.lock().map(|all| all.clone());
+        let policy = policies.unwrap_or_default().remove(id);
+        Ok(policy.map(|policy| read(id, policy)))
+    }
+
+    async fn shut(&self) -> Result<Vec<Account>, Not> {
+        if let Some(not) = self.unlisted {
+            return Err(not);
+        }
+        let policies = self.policies.lock().map(|all| all.clone());
+        let all = policies.unwrap_or_default().into_iter();
+        Ok(all
+            .map(|(id, policy)| read(&id, policy))
+            .filter(|one| one.signed_in_by == By::Nobody)
+            .collect())
+    }
+
+    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
+        if refuses(&self.unwritten, id) {
+            return Err(Not::Given);
+        }
+        if let Ok(mut policies) = self.policies.lock() {
+            policies.insert(id.to_owned(), policy);
+        }
+        Ok(())
+    }
+}
+
+impl Keeping for Street {
+    async fn keep(&self, _locks: &Locks) -> bool {
+        true
+    }
+}
+
+fn stands(locks: &Locks, name: &str) -> Option<Standing> {
+    let lock = locks.kept.iter().find(|one| one.account == name)?;
+    Some(lock.standing.clone())
+}
+
+fn refused_since(locks: &Locks, name: &str) -> Option<u64> {
+    let lock = locks.kept.iter().find(|one| one.account == name)?;
+    lock.refused_since
+}
+
+#[tokio::test]
+async fn a_held_account_the_server_refuses_to_lift_holds_up_nobody_else() {
+    let over = FELL + HELD_FOR;
+    for way in WAYS {
+        let street = Street::locked(&["ana", "ben"]);
+        let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+        refuse(way(&street), &["ana"]);
+
+        let (locks, ended) = street.pass(over, locks).await;
+        assert_eq!(ended, Ok(()));
+        assert_eq!(stands(&locks, "ben"), Some(Standing::Lifted));
+        assert_eq!(street.provider("ben"), json!(OWN));
+        assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+        assert_eq!(refused_since(&locks, "ana"), Some(over));
+
+        let (locks, _) = street.pass(over + 10, locks).await;
+        assert_eq!(refused_since(&locks, "ana"), Some(over));
+
+        refuse(way(&street), &[]);
+        let (locks, _) = street.pass(over + 20, locks).await;
+        assert_eq!(stands(&locks, "ana"), Some(Standing::Lifted));
+        assert_eq!(refused_since(&locks, "ana"), None);
+        assert_eq!(street.provider("ana"), json!(OWN));
+    }
+}
+
+#[tokio::test]
+async fn a_new_lock_the_server_refuses_to_take_over_holds_up_no_other_and_is_tried_again() {
+    for way in WAYS {
+        let street = Street::locked(&["ana", "ben"]);
+        refuse(way(&street), &["ana"]);
+
+        let (locks, ended) = street.pass(FELL + 5, Locks::default()).await;
+        assert_eq!(ended, Ok(()));
+        assert!(matches!(stands(&locks, "ben"), Some(Standing::Held(_))));
+        assert_eq!(refused_since(&locks, "ana"), Some(FELL + 5));
+
+        refuse(way(&street), &[]);
+        let (locks, _) = street.pass(FELL + 15, locks).await;
+        assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+        assert_eq!(street.provider("ana"), json!(NOBODY));
+    }
+}
+
+#[tokio::test]
+async fn a_new_lock_whose_account_is_never_read_in_time_is_said_to_be_refused() {
+    let street = Street::locked(&["ana"]);
+    refuse(&street.unread, &["ana"]);
+
+    let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+    assert_eq!(stands(&locks, "ana"), Some(Standing::Seen));
+    let (locks, _) = street.pass(FELL + FRESH_FOR + 1, locks).await;
+
+    assert_eq!(
+        stands(&locks, "ana"),
+        Some(Standing::NotTold(Untold::Refused))
+    );
+    refuse(&street.unread, &[]);
+    let (locks, _) = street.pass(FELL + FRESH_FOR + 11, locks).await;
+    assert_eq!(locks.kept.len(), 1);
+    assert_eq!(street.provider("ana"), json!(OWN));
+}
+
+#[tokio::test]
+async fn an_entry_that_cannot_be_read_is_noted_once_and_the_ones_around_it_count() {
+    let mut street = Street::locked(&["ana", "ben"]);
+    street.entries.insert(1, Err(Some(9)));
+    street.entries.push(Err(None));
+
+    let (locks, ended) = street.pass(FELL + 5, Locks::default()).await;
+    let (locks, _) = street.pass(FELL + 15, locks).await;
+
+    assert_eq!(ended, Ok(()));
+    for name in ["ana", "ben"] {
+        assert!(matches!(stands(&locks, name), Some(Standing::Held(_))));
+    }
+    let numbers: Vec<_> = locks
+        .blurred
+        .iter()
+        .map(|one| (one.number, one.met))
+        .collect();
+    assert_eq!(numbers, [(Some(9), FELL + 5), (None, FELL + 5)]);
+}
+
+/// The record of holds is lost while two accounts are held.
+#[tokio::test]
+async fn an_account_left_shut_by_a_lost_record_is_found_named_and_never_opened() {
+    let street = Street::locked(&["ana", "ben"]);
+    let (_, ended) = street.pass(FELL + 5, Locks::default()).await;
+    assert_eq!(ended, Ok(()));
+
+    let mut lost = Locks::default();
+    lost.seen.at = FELL + 5;
+    let (locks, ended) = street.pass(FELL + HELD_FOR, lost).await;
+    assert_eq!(ended, Ok(()));
+    let (locks, _) = street.pass(FELL + HELD_FOR + 10, locks).await;
+
+    assert_eq!(locks.kept.len(), 2);
+    for name in ["ana", "ben"] {
+        let unrecorded = Standing::NotTold(Untold::Unrecorded);
+        assert_eq!(stands(&locks, name), Some(unrecorded));
+        assert_eq!(street.provider(name), json!(NOBODY));
+    }
+}
+
+#[tokio::test]
+async fn accounts_are_held_against_the_record_until_that_succeeded_once() {
+    for (not, ended) in [(Not::Answered, Err(Short::Silent)), (Not::Given, Ok(()))] {
+        let street = Street {
+            unlisted: Some(not),
+            ..Street::locked(&["ana"])
+        };
+
+        let (locks, said) = street.pass(FELL + 5, Locks::default()).await;
+
+        assert_eq!(said, ended);
+        assert!(!locks.reconciled);
+        assert_eq!(locks.kept.len(), usize::from(said.is_ok()));
+    }
+    let (locks, _) = Street::locked(&["ana"])
+        .pass(FELL + 5, Locks::default())
+        .await;
+    assert!(locks.reconciled);
+}

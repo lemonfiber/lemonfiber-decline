@@ -98,9 +98,7 @@ where
     if !still_named(&fresh, invitation) {
         return Some(Outcome::Left(Left::Reoffered));
     }
-    if account.signed_in_by == By::Another
-        || (fresh.claimed == Claimed::HasPassword && account.has_password == Some(true))
-    {
+    if account.signed_in_by == By::Another {
         return Some(Outcome::Left(Left::Claimed));
     }
     let unclaimed = match server
@@ -109,6 +107,7 @@ where
     {
         Ok(true) => return Some(Outcome::Left(Left::Claimed)),
         Ok(false) => true,
+        Err(_) if account.seen && !account.disabled => return None,
         Err(_) => false,
     };
     if account.disabled {
@@ -138,16 +137,12 @@ fn still_named(fresh: &Table, invitation: &Invitation) -> bool {
 }
 
 /// Whether an account, already known to be unclaimed since the issue time, switched on,
-/// no administrator and the one the table names, may be removed: nobody was ever seen
-/// in it, it has no password by the line's own way of saying so, and what signs it in is
-/// known.
+/// no administrator and the one the table names, may be removed: nobody was ever seen in it,
+/// what signs it in is known, and the core knows the server it runs. Whether the server says
+/// it has a password tells nothing: one line says so of every account, and any does of an
+/// account no password opens.
 fn removable(account: &Account, claimed: Claimed) -> bool {
-    let passwordless = match claimed {
-        Claimed::HasPassword => account.has_password == Some(false),
-        Claimed::OwnWrites => true,
-        Claimed::Unknown => false,
-    };
-    passwordless && !account.seen && account.signed_in_by == By::Own
+    claimed != Claimed::Unknown && !account.seen && account.signed_in_by == By::Own
 }
 
 #[cfg(test)]

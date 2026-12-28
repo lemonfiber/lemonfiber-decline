@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::{doubt, files, fresh, media_server, now, record, recorded, Service};
 use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
-use crate::formats::lock::Locks;
+use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::Unreadable;
 use crate::jellyfin::normalised;
 use crate::locking::{Keeping, Short};
@@ -52,6 +52,10 @@ pub(super) const fn said(ended: Option<Short>) -> &'static str {
             "the media server does not answer, so an account it locked for wrong passwords is \
              not let in again until it does"
         }
+        Some(Short::Refused) => {
+            "the media server answers and will not say which accounts it locked, so no new one is \
+             let in again"
+        }
         Some(Short::Unkept) => {
             "the record of locked accounts cannot be written, so none is let in again"
         }
@@ -93,12 +97,61 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
     let closing = Closing::read(config, at).await;
     let closed = |account: &str, by: u64| closing.of(account, by);
     let records = Records(config);
+    let before = locks.clone();
     let (locks, ended) = crate::locking::passed(at, locks, &server, &records, closed).await;
-    let noted = locks.clone().answered(ended != Err(Short::Silent), at);
+    for line in passed_by(&before, &locks) {
+        eprintln!("decline: {line}");
+    }
+    let answered = !matches!(ended, Err(Short::Silent | Short::Refused));
+    let noted = locks.clone().answered(answered, at);
     if noted != locks && !records.keep(&noted).await {
         return Err(Short::Unkept);
     }
     ended
+}
+
+/// What one look met that the look `before` it had not: each account the media server
+/// refuses, each it lets again, each no password opens for no recorded reason, and each entry
+/// of its log that could not be read.
+pub(super) fn passed_by(before: &Locks, after: &Locks) -> Vec<String> {
+    let was = |lock: &Lock| {
+        let same = |one: &&Lock| one.account == lock.account && one.at == lock.at;
+        before.kept.iter().find(same)
+    };
+    let mut said = Vec::new();
+    for lock in &after.kept {
+        let id = &lock.account;
+        let refused = was(lock).is_some_and(|one| one.refused_since.is_some());
+        if lock.refused_since.is_some() && !refused {
+            said.push(format!(
+                "the media server refuses to let the locked account {id} be read or written, so \
+                 it stays shut and is tried again; the others go on"
+            ));
+        } else if lock.refused_since.is_none() && refused {
+            said.push(format!(
+                "the media server lets the account {id} be written again"
+            ));
+        }
+        if lock.standing == Standing::NotTold(Untold::Unrecorded) && was(lock).is_none() {
+            said.push(format!(
+                "no password opens the account {id}, and nothing records why; it is left as it is"
+            ));
+        }
+    }
+    for one in after
+        .blurred
+        .iter()
+        .filter(|one| !before.blurred.contains(one))
+    {
+        let number = one
+            .number
+            .map_or_else(|| "no number".to_owned(), |number| number.to_string());
+        said.push(format!(
+            "an entry of a locked account in the media server's log ({number}) could not be read, \
+             so whose account it is about is not known; the others go on"
+        ));
+    }
+    said
 }
 
 /// The core's table as `text` holds it, told apart from one never written.

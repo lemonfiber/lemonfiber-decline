@@ -10,7 +10,7 @@ use lemonfiber_pinned::Https;
 use serde_json::Value;
 
 use crate::formats::decline::Key;
-use crate::locking::{nobody, Entry, Locking};
+use crate::locking::{nobody, Entry, Locking, Not};
 
 /// Who signs an account in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +44,6 @@ pub(crate) struct Account {
     pub(crate) id: Option<String>,
     /// The name somebody signs in to it with, where the server gave one.
     pub(crate) name: Option<String>,
-    /// Whether the server says a password is set on it, where it says.
-    pub(crate) has_password: Option<bool>,
     /// Who signs it in.
     pub(crate) signed_in_by: By,
     /// Whether anybody has ever signed in to it or used it.
@@ -116,7 +114,7 @@ impl Jellyfin {
             .ok_or(Silent)
     }
 
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Silent> {
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Not> {
         let answer = self
             .client
             .get(self.at(path)?)
@@ -124,23 +122,40 @@ impl Jellyfin {
             .header("Authorization", self.authorisation())
             .send()
             .await
-            .map_err(|_| Silent)?;
+            .map_err(|_| Not::Answered)?;
         if answer.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !answer.status().is_success() {
-            return Err(Silent);
+            return Err(Not::Given);
         }
-        answer.json().await.map(Some).map_err(|_| Silent)
+        answer.json().await.map(Some).map_err(|_| Not::Given)
+    }
+
+    /// The account `id`, and why there is none to read where there is not.
+    async fn read(&self, id: &str) -> Result<Option<Account>, Not> {
+        let Some(user) = self.get(&format!("/Users/{id}"), &[]).await? else {
+            return Ok(None);
+        };
+        account(&user).map(Some).ok_or(Not::Given)
+    }
+}
+
+impl From<Not> for Silent {
+    fn from(_: Not) -> Self {
+        Self
+    }
+}
+
+impl From<Silent> for Not {
+    fn from(Silent: Silent) -> Self {
+        Self::Answered
     }
 }
 
 impl Server for Jellyfin {
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
-        let Some(user) = self.get(&format!("/Users/{id}"), &[]).await? else {
-            return Ok(None);
-        };
-        account(&user).map(Some).ok_or(Silent)
+        Ok(self.read(id).await?)
     }
 
     async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Silent> {
@@ -153,7 +168,7 @@ impl Server for Jellyfin {
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
-        self.rewrite(id, disabled(policy)).await
+        Ok(self.rewrite(id, disabled(policy)).await?)
     }
 
     async fn remove(&self, id: &str) -> Result<(), Silent> {
@@ -164,26 +179,33 @@ impl Server for Jellyfin {
             .send()
             .await
             .map_err(|_| Silent)?;
-        succeeded(&answer)
+        Ok(succeeded(&answer)?)
     }
 }
 
 impl Locking for Jellyfin {
-    async fn locked_since(&self, since: u64) -> Result<Vec<Entry>, Silent> {
+    async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
         let from = iso(since);
         let asked = [("type", LOCKED_OUT), ("minDate", from.as_str())];
         let entries = self
             .get("/System/ActivityLog/Entries", &asked)
             .await?
-            .ok_or(Silent)?;
-        locked(&entries).ok_or(Silent)
+            .ok_or(Not::Given)?;
+        locked(&entries).ok_or(Not::Given)
     }
 
-    async fn account_of(&self, id: &str) -> Result<Option<Account>, Silent> {
-        self.account(id).await
+    async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
+        self.read(id).await
     }
 
-    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Silent> {
+    async fn shut(&self) -> Result<Vec<Account>, Not> {
+        let users = self.get("/Users", &[]).await?.ok_or(Not::Given)?;
+        let users = users.as_array().ok_or(Not::Given)?;
+        let shut = |one: &Account| one.signed_in_by == By::Nobody;
+        Ok(users.iter().filter_map(account).filter(shut).collect())
+    }
+
+    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
         let answer = self
             .client
             .post(self.at(&format!("/Users/{id}/Policy"))?)
@@ -191,17 +213,17 @@ impl Locking for Jellyfin {
             .json(&policy)
             .send()
             .await
-            .map_err(|_| Silent)?;
+            .map_err(|_| Not::Answered)?;
         succeeded(&answer)
     }
 }
 
 /// Whether the server took a write.
-fn succeeded(answer: &reqwest::Response) -> Result<(), Silent> {
+fn succeeded(answer: &reqwest::Response) -> Result<(), Not> {
     if answer.status().is_success() {
         Ok(())
     } else {
-        Err(Silent)
+        Err(Not::Given)
     }
 }
 
@@ -216,7 +238,6 @@ fn account(user: &Value) -> Option<Account> {
     Some(Account {
         id: user.get("Id").and_then(Value::as_str).map(str::to_owned),
         name: user.get("Name").and_then(Value::as_str).map(str::to_owned),
-        has_password: user.get("HasPassword").and_then(Value::as_bool),
         signed_in_by: policy
             .get("AuthenticationProviderId")
             .and_then(Value::as_str)
@@ -251,23 +272,26 @@ fn claimed(entries: &Value, id: &str, since: u64) -> Option<bool> {
 }
 
 /// Every entry of an account the server locked, or nothing where they hold no list of
-/// entries or one of them cannot be read whole: a lock is never passed over on doubt.
-fn locked(entries: &Value) -> Option<Vec<Entry>> {
+/// entries. One that cannot be read whole stands as the server's number for it, where that
+/// can be read: a lock is never passed over unsaid.
+fn locked(entries: &Value) -> Option<Vec<Result<Entry, Option<u64>>>> {
     entries
         .get("Items")
         .and_then(Value::as_array)?
         .iter()
         .filter(|entry| entry.get("Type").and_then(Value::as_str) == Some(LOCKED_OUT))
         .map(|entry| {
-            Some(Entry {
-                number: entry.get("Id").and_then(Value::as_u64)?,
-                account: normalised(entry.get("UserId").and_then(Value::as_str)?),
-                at: entry
-                    .get("Date")
-                    .and_then(Value::as_str)
-                    .and_then(seconds)?,
-            })
+            let number = entry.get("Id").and_then(Value::as_u64);
+            let whole = || {
+                Some(Entry {
+                    number: number?,
+                    account: normalised(entry.get("UserId").and_then(Value::as_str)?),
+                    at: seconds(entry.get("Date").and_then(Value::as_str)?)?,
+                })
+            };
+            whole().ok_or(number)
         })
+        .map(Some)
         .collect()
 }
 

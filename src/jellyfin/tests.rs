@@ -9,7 +9,7 @@ use lemonfiber_pinned::Https;
 use serde_json::{json, Value};
 
 use super::{account, claimed, disabled, iso, locked, seconds, By, Jellyfin, Server, Silent};
-use crate::locking::{Entry, Locking as _};
+use crate::locking::{Entry, Locking as _, Not};
 
 #[test]
 fn an_account_is_read_from_its_policy() {
@@ -44,16 +44,6 @@ fn an_account_carries_the_id_the_server_answered_with_where_it_gave_one() {
         account(&json!({"Policy": policy})).map(|one| one.id),
         Some(None)
     );
-}
-
-#[test]
-fn an_account_says_whether_it_has_a_password_only_where_the_server_does() {
-    let policy = json!({"IsAdministrator": false});
-    let said = account(&json!({"Id": "1", "HasPassword": false, "Policy": policy.clone()}));
-    let unsaid = account(&json!({"Id": "1", "Policy": policy}));
-
-    assert_eq!(said.map(|one| one.has_password), Some(Some(false)));
-    assert_eq!(unsaid.map(|one| one.has_password), Some(None));
 }
 
 #[test]
@@ -376,18 +366,18 @@ fn every_lock_the_server_wrote_down_is_read_and_nothing_else() {
 
     assert_eq!(
         locked(&json!({"Items": [entry, other]})),
-        Some(vec![Entry {
+        Some(vec![Ok(Entry {
             number: 7,
             account: "8c7a0001".to_owned(),
             at: 1_790_812_800,
-        }])
+        })])
     );
     assert_eq!(locked(&json!({"Items": []})), Some(Vec::new()));
     assert_eq!(locked(&json!({})), None);
 }
 
 #[test]
-fn a_lock_that_cannot_be_read_whole_is_never_passed_over() {
+fn a_lock_that_cannot_be_read_whole_stands_by_its_number_beside_the_others() {
     let whole =
         json!({"Id": 7, "Type": "UserLockedOut", "UserId": "8c7a", "Date": "2026-10-01T00:00:00Z"});
     for field in ["Id", "UserId", "Date"] {
@@ -396,7 +386,13 @@ fn a_lock_that_cannot_be_read_whole_is_never_passed_over() {
             fields.remove(field);
         }
 
-        assert_eq!(locked(&json!({"Items": [whole, entry]})), None, "{field}");
+        let read = locked(&json!({"Items": [whole, entry]})).unwrap_or_default();
+        let number = (field != "Id").then_some(7);
+
+        assert!(
+            matches!(read.as_slice(), [Ok(_), Err(said)] if *said == number),
+            "{field}"
+        );
     }
 }
 
@@ -416,5 +412,11 @@ async fn looking_for_locks_reads_the_log_and_a_failure_is_silent() {
         .map(|heard| heard.policies.clone())
         .unwrap_or_default();
     assert_eq!(sent, vec![json!({"Kept": 3})]);
-    assert_eq!(jellyfin(nowhere()).locked_since(0).await, Err(Silent));
+    assert_eq!(
+        jellyfin(nowhere()).locked_since(0).await,
+        Err(Not::Answered)
+    );
+    assert_eq!(server.rewrite("refuses", json!({})).await, Err(Not::Given));
+    let (failing, _) = fake(StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(jellyfin(failing).account_of("known").await, Err(Not::Given));
 }

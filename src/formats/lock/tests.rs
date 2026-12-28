@@ -8,6 +8,7 @@ fn lock(account: &str, at: u64, administrator: bool, standing: Standing) -> Lock
         at,
         until: at + 900,
         standing,
+        refused_since: None,
     }
 }
 
@@ -30,6 +31,9 @@ fn a_record_reads_back_as_it_was_written() {
         Standing::NotTold(Untold::Ahead),
         Standing::NotTold(Untold::Uncounted),
         Standing::NotTold(Untold::Unread),
+        Standing::NotTold(Untold::Refused),
+        Standing::NotTold(Untold::Unrecorded),
+        Standing::Seen,
     ]
     .into_iter()
     .zip(1_u64..)
@@ -108,6 +112,9 @@ fn a_lock_over_for_thirty_days_goes_and_an_unfinished_one_never_does() {
         );
 
     assert_eq!(locks.clone().pruned(99 + KEPT_FOR).kept.len(), 2);
+    let blurred = locks.clone().blurred(None, 100);
+    assert_eq!(blurred.clone().pruned(99 + KEPT_FOR).blurred.len(), 1);
+    assert!(blurred.pruned(100 + KEPT_FOR).blurred.is_empty());
     let kept = locks.pruned(100 + KEPT_FOR).kept;
     assert_eq!(
         kept.iter()

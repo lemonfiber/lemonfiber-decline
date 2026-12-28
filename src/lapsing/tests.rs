@@ -23,7 +23,6 @@ impl Fake {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
-                has_password: Some(false),
                 signed_in_by: By::Own,
                 seen: false,
                 administrator: false,
@@ -189,32 +188,15 @@ async fn an_administrator_is_never_removed_or_switched_off() {
 }
 
 #[tokio::test]
-async fn an_account_with_a_password_is_left_as_claimed() {
-    let server = Fake::with(|account| account.has_password = Some(true));
-
-    assert_eq!(
-        outcome(&server, Claimed::HasPassword).await,
-        Some(Outcome::Left(Left::Claimed))
-    );
-    assert!(server.written().is_empty());
-}
-
-#[tokio::test]
-async fn an_account_another_provider_signs_in_is_left_as_claimed_whatever_is_said_of_its_password()
-{
+async fn an_account_another_provider_signs_in_is_left_as_claimed() {
     for claimed in [Claimed::HasPassword, Claimed::OwnWrites, Claimed::Unknown] {
-        for has_password in [None, Some(false), Some(true)] {
-            let server = Fake::with(|account| {
-                account.has_password = has_password;
-                account.signed_in_by = By::Another;
-            });
+        let server = Fake::with(|account| account.signed_in_by = By::Another);
 
-            assert_eq!(
-                outcome(&server, claimed).await,
-                Some(Outcome::Left(Left::Claimed))
-            );
-            assert!(server.written().is_empty());
-        }
+        assert_eq!(
+            outcome(&server, claimed).await,
+            Some(Outcome::Left(Left::Claimed))
+        );
+        assert!(server.written().is_empty());
     }
 }
 
@@ -228,17 +210,6 @@ async fn an_account_whose_password_moved_since_the_issue_time_is_left_as_claimed
         Some(Outcome::Left(Left::Claimed))
     );
     assert!(server.written().is_empty());
-}
-
-#[tokio::test]
-async fn an_account_that_does_not_say_whether_it_has_a_password_is_switched_off_not_removed() {
-    let server = Fake::with(|account| account.has_password = None);
-
-    assert_eq!(
-        outcome(&server, Claimed::HasPassword).await,
-        Some(Outcome::SwitchedOff)
-    );
-    assert_eq!(server.written(), vec!["disable 8c7a".to_owned()]);
 }
 
 #[tokio::test]
@@ -394,16 +365,6 @@ async fn an_account_the_server_no_longer_holds_is_recorded_as_gone() {
 }
 
 #[tokio::test]
-async fn on_a_line_that_reports_every_account_as_having_a_password_own_writes_decides() {
-    let server = Fake::with(|account| account.has_password = Some(true));
-
-    assert_eq!(
-        outcome(&server, Claimed::OwnWrites).await,
-        Some(Outcome::Removed)
-    );
-}
-
-#[tokio::test]
 async fn under_a_strategy_this_build_does_not_know_nothing_is_removed() {
     let server = Fake::untouched();
 
@@ -469,4 +430,14 @@ async fn an_account_whose_sign_in_is_not_known_is_switched_off_and_never_removed
 
     assert_eq!(outcome, Some(Outcome::SwitchedOff));
     assert_eq!(server.written(), ["disable 8c7a"]);
+}
+
+/// Somebody was in it, so it may be theirs: it is judged once the server's log can be read.
+#[tokio::test]
+async fn an_account_somebody_was_in_waits_where_its_claim_cannot_be_read() {
+    let mut server = Fake::with(|account| account.seen = true);
+    server.claimed = Err(Silent);
+
+    assert_eq!(outcome(&server, Claimed::HasPassword).await, None);
+    assert!(server.written().is_empty());
 }

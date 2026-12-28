@@ -14,8 +14,12 @@
 
 use serde_json::Value;
 
-use crate::formats::lock::{Lock, Locks, SetAside, Standing, Untold};
+use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::jellyfin::{normalised, Account, By, Server, Silent};
+
+mod carrying;
+
+use carrying::carried_on;
 
 /// How long no password opens an account after the server locked it, in seconds.
 const HELD_FOR: u64 = 15 * 60;
@@ -26,14 +30,6 @@ const FRESH_FOR: u64 = 2 * 60;
 
 /// The provider that takes no password, which the server itself brings.
 pub(crate) const NOBODY: &str = "Jellyfin.Server.Implementations.Users.InvalidAuthProvider";
-
-/// What the server writes where an account allows any number of wrong passwords.
-const ANY_NUMBER: i64 = -1;
-
-const PROVIDER: &str = "AuthenticationProviderId";
-const ALLOWED: &str = "LoginAttemptsBeforeLockout";
-const COUNTED: &str = "InvalidLoginAttemptCount";
-const DISABLED: &str = "IsDisabled";
 
 /// One entry in the server's log of an account it locked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,16 +42,29 @@ pub(crate) struct Entry {
     pub(crate) at: u64,
 }
 
+/// Why the media server did not do what one call asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Not {
+    /// It did not answer at all, so nothing else will be answered either.
+    Answered,
+    /// It answered this one with a refusal, or with what cannot be read.
+    Given,
+}
+
 /// What looking for locks asks of the media server.
 pub(crate) trait Locking {
-    /// Every entry of an account the server locked, from `since` on.
-    async fn locked_since(&self, since: u64) -> Result<Vec<Entry>, Silent>;
+    /// Every entry of an account the server locked, from `since` on, one that cannot be read
+    /// whole by the server's number for it alone.
+    async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not>;
 
     /// The account `id`, where the server holds one.
-    async fn account_of(&self, id: &str) -> Result<Option<Account>, Silent>;
+    async fn account_of(&self, id: &str) -> Result<Option<Account>, Not>;
+
+    /// Every account no password opens.
+    async fn shut(&self) -> Result<Vec<Account>, Not>;
 
     /// Write `policy` back for the account `id`.
-    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Silent>;
+    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not>;
 }
 
 /// Where the record of locks is kept.
@@ -69,6 +78,8 @@ pub(crate) trait Keeping {
 pub(crate) enum Short {
     /// The media server did not answer.
     Silent,
+    /// The media server would not say which accounts it locked.
+    Refused,
     /// The record could not be written, so nothing more was taken over.
     Unkept,
 }
@@ -79,6 +90,9 @@ type Passed = (Locks, Result<(), Short>);
 /// One pass at `now`: finish what is left of the locks in `locks`, then look for new ones.
 /// An account `closed` says was closed by a lock's time stays off, as the service itself or
 /// an invitee closed it, and so does one it cannot tell that of.
+///
+/// An account the server refuses to let be read or written is noted and passed by, and tried
+/// again at the next pass: only a server that does not answer at all ends a pass.
 pub(crate) async fn passed(
     now: u64,
     locks: Locks,
@@ -86,9 +100,12 @@ pub(crate) async fn passed(
     keeping: &impl Keeping,
     closed: impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
-    let (mut locks, finished) = finished(now, locks.pruned(now), server, keeping, &closed).await;
-    if finished.is_err() {
-        return (locks, finished);
+    let (mut locks, mut ended) = finished(now, locks.pruned(now), server, keeping, &closed).await;
+    if ended.is_ok() && !locks.reconciled {
+        (locks, ended) = reconciled(now, locks, server, keeping).await;
+    }
+    if ended.is_err() {
+        return (locks, ended);
     }
     if locks.seen.at == 0 {
         locks.seen.at = now.saturating_sub(FRESH_FOR);
@@ -96,24 +113,64 @@ pub(crate) async fn passed(
             return (locks, Err(Short::Unkept));
         }
     }
-    let Ok(mut entries) = server.locked_since(locks.seen.at).await else {
-        return (locks, Err(Short::Silent));
+    let listed = match server.locked_since(locks.seen.at).await {
+        Ok(listed) => listed,
+        Err(Not::Answered) => return (locks, Err(Short::Silent)),
+        Err(Not::Given) => return (locks, Err(Short::Refused)),
     };
+    let blurred = listed.iter().filter_map(|one| one.as_ref().err());
+    let noted = blurred.fold(locks.clone(), |locks, number| locks.blurred(*number, now));
+    if noted != locks {
+        (locks, ended) = kept(noted, keeping).await;
+    }
+    let mut entries: Vec<Entry> = listed.into_iter().filter_map(Result::ok).collect();
     entries.sort_by_key(|entry| (entry.at, entry.number));
     for entry in entries {
-        if locks.seen.holds(entry.number, entry.at) {
-            continue;
-        }
-        let ended;
-        (locks, ended) = met(now, locks, &entry, server, keeping, &closed).await;
         if ended.is_err() {
-            return (locks, ended);
+            break;
+        }
+        if !locks.seen.holds(entry.number, entry.at) {
+            (locks, ended) = met(now, locks, &entry, server, keeping, &closed).await;
         }
     }
-    (locks, Ok(()))
+    (locks, ended)
 }
 
-/// The lock `entry` tells of judged, recorded, and taken over where it may be.
+/// Every account no password opens that no hold in `locks` accounts for, recorded at `now` as
+/// one of which nothing records why. Nothing is written to it: who signed it in before is not
+/// known, and to guess could open it to anybody.
+async fn reconciled(
+    now: u64,
+    mut locks: Locks,
+    server: &impl Locking,
+    keeping: &impl Keeping,
+) -> Passed {
+    let shut = match server.shut().await {
+        Ok(shut) => shut,
+        Err(Not::Answered) => return (locks, Err(Short::Silent)),
+        Err(Not::Given) => return (locks, Ok(())),
+    };
+    for account in shut {
+        let Some(id) = account.id.as_deref().map(normalised) else {
+            continue;
+        };
+        if locks.aside(&id).is_none() {
+            locks.kept.push(Lock {
+                account: id,
+                name: account.name,
+                administrator: account.administrator,
+                at: now,
+                until: now,
+                standing: Standing::NotTold(Untold::Unrecorded),
+                refused_since: None,
+            });
+        }
+    }
+    locks.reconciled = true;
+    kept(locks, keeping).await
+}
+
+/// The lock `entry` tells of recorded, and carried on from there.
 async fn met(
     now: u64,
     locks: Locks,
@@ -122,69 +179,94 @@ async fn met(
     keeping: &impl Keeping,
     closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
-    let Ok(account) = server.account_of(&entry.account).await else {
-        return (locks, Err(Short::Silent));
+    let read = match server.account_of(&entry.account).await {
+        Err(Not::Answered) => return (locks, Err(Short::Silent)),
+        read => read,
     };
-    let closed = closed(&entry.account, entry.at);
-    let judged = account
-        .filter(|account| account.disabled && answers_for(account, &entry.account))
-        .filter(|_| closed != Some(true))
-        .map(|account| {
-            let standing = match closed {
-                Some(_) => judged(now, entry.at, &account.policy),
-                None => Standing::NotTold(Untold::Unread),
-            };
-            (standing, account)
-        });
-    let lock = judged.as_ref().map(|(standing, account)| Lock {
+    let about = read.as_ref().ok().and_then(Option::as_ref);
+    let lock = Lock {
         account: entry.account.clone(),
-        name: account.name.clone(),
-        administrator: account.administrator,
+        name: about.and_then(|account| account.name.clone()),
+        administrator: about.is_some_and(|account| account.administrator),
         at: entry.at,
         until: entry.at.saturating_add(HELD_FOR),
-        standing: standing.clone(),
-    });
-    let recorded = locks.clone().looked_at(entry.number, entry.at, lock);
-    if !keeping.keep(&recorded).await {
-        return (locks, Err(Short::Unkept));
-    }
-    let Some((Standing::Taking(aside), account)) = judged else {
-        return (recorded, Ok(()));
+        standing: Standing::Seen,
+        refused_since: None,
     };
-    if server
-        .rewrite(&entry.account, held(account.policy))
-        .await
-        .is_err()
-    {
-        return (recorded, Err(Short::Silent));
+    let looked = |lock| locks.clone().looked_at(entry.number, entry.at, lock);
+    let closed = closed(&entry.account, entry.at);
+    let is_off = |account: &Account| account.disabled && answers_for(account, &entry.account);
+    if read.is_ok() && (closed == Some(true) || !about.is_some_and(is_off)) {
+        return keep_or(locks.clone(), looked(None), keeping).await;
     }
-    let held = recorded.standing(&entry.account, entry.at, &Standing::Held(aside));
-    kept(held, keeping).await
+    let (recorded, ended) = keep_or(locks.clone(), looked(Some(lock.clone())), keeping).await;
+    if ended.is_err() {
+        return (recorded, ended);
+    }
+    stepped(now, recorded, &lock, (read, closed), server, keeping).await
 }
 
-/// How a lock that fell at `at` on an account that is off, its policy `policy`, stands at
-/// `now`: about to be held where it is fresh and the wrong passwords counted explain it.
-fn judged(now: u64, at: u64, policy: &Value) -> Standing {
-    match now.checked_sub(at) {
-        None => Standing::NotTold(Untold::Ahead),
-        Some(age) if age > FRESH_FOR => Standing::NotTold(Untold::Late),
-        Some(_) => explained(policy).map_or(Standing::NotTold(Untold::Uncounted), Standing::Taking),
+/// `after` recorded, or `before` as it was where it could not be.
+async fn keep_or(before: Locks, after: Locks, keeping: &impl Keeping) -> Passed {
+    if keeping.keep(&after).await {
+        (after, Ok(()))
+    } else {
+        (before, Err(Short::Unkept))
     }
 }
 
-/// What a hold sets aside of `policy`, where the wrong passwords it counts reach the number
-/// it allows and that is more than none.
-fn explained(policy: &Value) -> Option<SetAside> {
-    let number = |field: &str| policy.get(field).and_then(Value::as_i64);
-    let allowed = number(ALLOWED).filter(|allowed| *allowed > 0)?;
-    let provider = policy
-        .get(PROVIDER)
-        .and_then(Value::as_str)
-        .filter(|provider| !provider.is_empty() && !nobody(provider))?;
-    (number(COUNTED)? >= allowed).then(|| SetAside {
-        provider: provider.to_owned(),
-        allowed,
-    })
+/// The unfinished `lock` carried on by one step from what was `read` of its account and
+/// whether that was closed: recorded as about to be held before it is.
+async fn stepped(
+    now: u64,
+    locks: Locks,
+    lock: &Lock,
+    (read, closed): (Result<Option<Account>, Not>, Option<bool>),
+    server: &impl Locking,
+    keeping: &impl Keeping,
+) -> Passed {
+    let Ok(account) = read else {
+        return refused(now, locks, lock, keeping).await;
+    };
+    let account = account.filter(|account| answers_for(account, &lock.account));
+    let (standing, policy) = carried_on(now, lock, account.as_ref(), closed);
+    let mut locks = locks;
+    if let (Standing::Held(aside), Some(_)) = (&standing, &policy) {
+        let taking = Standing::Taking(aside.clone());
+        let before = locks.clone();
+        let ended;
+        (locks, ended) = keep_or(
+            before,
+            locks.standing(&lock.account, lock.at, &taking),
+            keeping,
+        )
+        .await;
+        if ended.is_err() {
+            return (locks, ended);
+        }
+    }
+    if let Some(policy) = policy {
+        match server.rewrite(&lock.account, policy).await {
+            Ok(()) => {}
+            Err(Not::Answered) => return (locks, Err(Short::Silent)),
+            Err(Not::Given) => return refused(now, locks, lock, keeping).await,
+        }
+    }
+    let after = locks.refused(&lock.account, false, now);
+    kept(after.standing(&lock.account, lock.at, &standing), keeping).await
+}
+
+/// `lock` as one whose account the server refuses to let be read or written: tried again at
+/// each pass, and given up only where it was never held and is too old to be.
+async fn refused(now: u64, locks: Locks, lock: &Lock, keeping: &impl Keeping) -> Passed {
+    let mut after = locks.clone().refused(&lock.account, true, now);
+    if lock.standing == Standing::Seen && now.saturating_sub(lock.at) > FRESH_FOR {
+        after = after.standing(&lock.account, lock.at, &Standing::NotTold(Untold::Refused));
+    }
+    if after == locks {
+        return (locks, Ok(()));
+    }
+    kept(after, keeping).await
 }
 
 /// `locks` recorded.
@@ -197,8 +279,8 @@ async fn kept(locks: Locks, keeping: &impl Keeping) -> Passed {
     (locks, ended)
 }
 
-/// Every lock in `locks` something is left to do for carried on: one about to be held is
-/// held or given up, and one whose time is over at `now` is lifted.
+/// Every lock in `locks` something is left to do for carried on: one seen or about to be held
+/// is held or given up, and one whose time is over at `now` is lifted.
 async fn finished(
     now: u64,
     mut locks: Locks,
@@ -210,65 +292,18 @@ async fn finished(
         if matches!(lock.standing, Standing::Held(_)) && lock.until > now {
             continue;
         }
-        let Ok(account) = server.account_of(&lock.account).await else {
-            return (locks, Err(Short::Silent));
+        let read = match server.account_of(&lock.account).await {
+            Err(Not::Answered) => return (locks, Err(Short::Silent)),
+            read => read,
         };
-        let account = account.filter(|account| answers_for(account, &lock.account));
-        let (standing, policy) =
-            carried_on(now, &lock, account.as_ref(), closed(&lock.account, lock.at));
-        if let Some(policy) = policy {
-            if server.rewrite(&lock.account, policy).await.is_err() {
-                return (locks, Err(Short::Silent));
-            }
-        }
+        let closed = closed(&lock.account, lock.at);
         let ended;
-        (locks, ended) = kept(locks.standing(&lock.account, lock.at, &standing), keeping).await;
+        (locks, ended) = stepped(now, locks, &lock, (read, closed), server, keeping).await;
         if ended.is_err() {
             return (locks, ended);
         }
     }
     (locks, Ok(()))
-}
-
-/// How the unfinished `lock` stands once `account`, as the server answers it at `now`, is
-/// written with the policy beside it, where one has to be written. An account that was
-/// `closed` since, or cannot be told not to have been, is never switched on.
-fn carried_on(
-    now: u64,
-    lock: &Lock,
-    account: Option<&Account>,
-    closed: Option<bool>,
-) -> (Standing, Option<Value>) {
-    let Some(account) = account else {
-        return (Standing::Gone, None);
-    };
-    let policy = &account.policy;
-    let over = |aside: &SetAside| {
-        let standing = if account.disabled {
-            Standing::LeftOff
-        } else {
-            Standing::Lifted
-        };
-        (standing, lifted(policy, aside))
-    };
-    match &lock.standing {
-        Standing::Taking(aside) if holds(policy) && lock.until > now => {
-            (Standing::Held(aside.clone()), None)
-        }
-        Standing::Taking(aside) if holds(policy) => over(aside),
-        Standing::Taking(_) if account.disabled && closed == Some(true) => {
-            (Standing::LeftOff, None)
-        }
-        Standing::Taking(_) if account.disabled && closed.is_none() => {
-            (Standing::NotTold(Untold::Unread), None)
-        }
-        Standing::Taking(_) if account.disabled => match judged(now, lock.at, policy) {
-            Standing::Taking(aside) => (Standing::Held(aside), Some(held(policy.clone()))),
-            untold => (untold, None),
-        },
-        Standing::Held(aside) => over(aside),
-        _ => (Standing::Lifted, None),
-    }
 }
 
 /// Whether the server answered for the account `id` names.
@@ -279,58 +314,6 @@ fn answers_for(account: &Account, id: &str) -> bool {
 /// Whether `provider` is the one that takes no password.
 pub(crate) fn nobody(provider: &str) -> bool {
     provider.eq_ignore_ascii_case(NOBODY)
-}
-
-/// Whether `policy` is one no password opens.
-fn holds(policy: &Value) -> bool {
-    policy
-        .get(PROVIDER)
-        .and_then(Value::as_str)
-        .is_some_and(nobody)
-}
-
-/// `policy` with the account switched on and no password opening it, the wrong ones offered
-/// meanwhile locking nothing.
-fn held(policy: Value) -> Value {
-    with(
-        policy,
-        [
-            (DISABLED, false.into()),
-            (PROVIDER, NOBODY.into()),
-            (ALLOWED, ANY_NUMBER.into()),
-            (COUNTED, 0.into()),
-        ],
-    )
-}
-
-/// `policy` with `aside` put back and no wrong password counted, or nothing where no hold is
-/// left on it: what somebody else wrote since stays, and so does whether it is switched off.
-fn lifted(policy: &Value, aside: &SetAside) -> Option<Value> {
-    if !holds(policy) {
-        return None;
-    }
-    let allowed = match policy.get(ALLOWED).and_then(Value::as_i64) {
-        Some(theirs) if theirs != ANY_NUMBER => theirs,
-        _ => aside.allowed,
-    };
-    Some(with(
-        policy.clone(),
-        [
-            (PROVIDER, aside.provider.clone().into()),
-            (ALLOWED, allowed.into()),
-            (COUNTED, 0.into()),
-        ],
-    ))
-}
-
-/// `policy` with each of `fields` written.
-fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -> Value {
-    if let Some(held) = policy.as_object_mut() {
-        for (field, value) in fields {
-            held.insert(field.to_owned(), value);
-        }
-    }
-    policy
 }
 
 /// The media server, each account a hold stands on answered as it was before the hold: by

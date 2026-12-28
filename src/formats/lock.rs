@@ -35,12 +35,18 @@ pub(crate) enum Untold {
     Uncounted,
     /// Whether its invitation was declined or taken back could not be read.
     Unread,
+    /// The media server would not let the account be read or written.
+    Refused,
+    /// No password opens the account, and nothing records why.
+    Unrecorded,
 }
 
 /// How a lock stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Standing {
+    /// Seen, and its account not read yet: the media server would not say.
+    Seen,
     /// About to be held: written before the account is, so a stop between the two is
     /// finished later.
     Taking(SetAside),
@@ -59,7 +65,7 @@ pub(crate) enum Standing {
 impl Standing {
     /// Whether nothing is left to do for it.
     const fn over(&self) -> bool {
-        !matches!(self, Self::Taking(_) | Self::Held(_))
+        !matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
     }
 }
 
@@ -78,6 +84,18 @@ pub(crate) struct Lock {
     pub(crate) until: u64,
     /// How it stands.
     pub(crate) standing: Standing,
+    /// Since when the media server has refused to let the account be read or written, in
+    /// seconds since the Unix epoch, where it does.
+    pub(crate) refused_since: Option<u64>,
+}
+
+/// An entry of a lock in the server's log that could not be read whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Blurred {
+    /// The server's number for it, where that could be read.
+    pub(crate) number: Option<u64>,
+    /// When it was met, in seconds since the Unix epoch.
+    pub(crate) met: u64,
 }
 
 /// How far into the server's log the service has looked.
@@ -122,6 +140,11 @@ pub(crate) struct Locks {
     pub(crate) unlooked_since: Option<u64>,
     /// Every lock, oldest first.
     pub(crate) kept: Vec<Lock>,
+    /// Every entry of a lock that could not be read whole.
+    pub(crate) blurred: Vec<Blurred>,
+    /// Whether the accounts no password opens were held against this record once, so none is
+    /// left shut by a hold a lost record held.
+    pub(crate) reconciled: bool,
 }
 
 impl Default for Locks {
@@ -131,6 +154,8 @@ impl Default for Locks {
             seen: Seen::default(),
             unlooked_since: None,
             kept: Vec::new(),
+            blurred: Vec::new(),
+            reconciled: false,
         }
     }
 }
@@ -164,6 +189,27 @@ impl Locks {
         self
     }
 
+    /// These, with the media server refusing at `at` to let `account` be read or written, or
+    /// letting it again.
+    #[must_use]
+    pub(crate) fn refused(mut self, account: &str, refused: bool, at: u64) -> Self {
+        for lock in &mut self.kept {
+            if lock.account == account && !lock.standing.over() {
+                lock.refused_since = refused.then(|| lock.refused_since.unwrap_or(at));
+            }
+        }
+        self
+    }
+
+    /// These, with the entry `number` met at `at` as one that could not be read whole.
+    #[must_use]
+    pub(crate) fn blurred(mut self, number: Option<u64>, at: u64) -> Self {
+        if !self.blurred.iter().any(|one| one.number == number) {
+            self.blurred.push(Blurred { number, met: at });
+        }
+        self
+    }
+
     /// What the hold on `account` set aside, where one stands.
     pub(crate) fn aside(&self, account: &str) -> Option<&SetAside> {
         self.kept
@@ -193,6 +239,8 @@ impl Locks {
     pub(crate) fn pruned(mut self, now: u64) -> Self {
         self.kept
             .retain(|lock| !lock.standing.over() || lock.at.saturating_add(KEPT_FOR) > now);
+        self.blurred
+            .retain(|one| one.met.saturating_add(KEPT_FOR) > now);
         self
     }
 

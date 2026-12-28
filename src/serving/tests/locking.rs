@@ -37,7 +37,13 @@ fn house(config: &Config, fell: u64) -> (String, Policy) {
             "/Users/{id}",
             get(|State(policy): State<Policy>| async move {
                 let policy = policy.lock().map(|one| one.clone()).unwrap_or_default();
-                Json(json!({"Id": "known", "Name": "ana", "Policy": policy}))
+                Json(json!({
+                    "Id": "known",
+                    "Name": "ana",
+                    "HasPassword": true,
+                    "LastLoginDate": "2026-10-01T00:00:00Z",
+                    "Policy": policy,
+                }))
             }),
         )
         .route(
@@ -222,6 +228,7 @@ fn looks_grow_rarer_while_the_server_is_silent_and_go_back_once_it_answers() {
 fn each_way_a_look_ends_is_said_in_its_own_words() {
     assert!(said(None).contains("looked for again"));
     assert!(said(Some(Short::Silent)).contains("does not answer"));
+    assert!(said(Some(Short::Refused)).contains("will not say"));
     assert!(said(Some(Short::Unkept)).contains("cannot be written"));
 }
 
@@ -346,4 +353,39 @@ async fn an_account_that_was_switched_off_at_its_lapse_is_never_let_in_again() {
     assert_eq!(ended, Ok(()));
     assert!(off(&policy));
     assert_eq!(standing(&config), None);
+}
+
+#[test]
+fn each_account_and_entry_a_look_met_is_said_once() {
+    use super::super::looking::passed_by;
+    use crate::formats::lock::Lock;
+    let lock = |account: &str, standing, refused_since| Lock {
+        account: account.to_owned(),
+        name: None,
+        administrator: false,
+        at: 1,
+        until: 2,
+        standing,
+        refused_since,
+    };
+    let none = Locks::default();
+    let unrecorded = Standing::NotTold(Untold::Unrecorded);
+    let met = none
+        .clone()
+        .looked_at(1, 1, Some(lock("ana", Standing::Seen, Some(5))))
+        .looked_at(2, 1, Some(lock("ben", unrecorded, None)))
+        .blurred(Some(9), 5)
+        .blurred(None, 5);
+
+    let said = passed_by(&none, &met);
+
+    for (line, told) in said.iter().zip(["ana", "ben", "(9)", "(no number)"]) {
+        assert!(line.contains(told), "{line}");
+    }
+    assert_eq!(said.len(), 4);
+    assert!(passed_by(&met, &met).is_empty());
+    let let_again = met.clone().refused("ana", false, 9);
+    assert!(passed_by(&met, &let_again)
+        .iter()
+        .all(|line| line.contains("ana") && line.contains("again")));
 }

@@ -2,11 +2,12 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::{
-    passed, Beneath, Entry, Keeping, Locking, Short, FRESH_FOR, HELD_FOR, NOBODY, PROVIDER,
-};
+use super::carrying::PROVIDER;
+use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::jellyfin::{Account, By, Silent};
+
+mod many;
 
 const FELL: u64 = 10_000;
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
@@ -96,27 +97,31 @@ fn answers(which: &Mutex<bool>, now: bool) {
 }
 
 impl Locking for House {
-    async fn locked_since(&self, since: u64) -> Result<Vec<Entry>, Silent> {
+    async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
         if !self.looking {
-            return Err(Silent);
+            return Err(Not::Answered);
         }
         Ok(self
             .entries
             .iter()
             .filter(|entry| entry.at >= since)
             .cloned()
+            .map(Ok)
             .collect())
     }
 
-    async fn account_of(&self, _id: &str) -> Result<Option<Account>, Silent> {
+    async fn shut(&self) -> Result<Vec<Account>, Not> {
+        Ok(Vec::new())
+    }
+
+    async fn account_of(&self, _id: &str) -> Result<Option<Account>, Not> {
         if !self.reading.lock().is_ok_and(|reading| *reading) {
-            return Err(Silent);
+            return Err(Not::Answered);
         }
         let policy = self.account.lock().ok().and_then(|policy| policy.clone());
         Ok(policy.map(|policy| Account {
             id: Some("8C7A".to_owned()),
             name: Some("ana".to_owned()),
-            has_password: Some(true),
             signed_in_by: policy
                 .get(PROVIDER)
                 .and_then(Value::as_str)
@@ -128,9 +133,9 @@ impl Locking for House {
         }))
     }
 
-    async fn rewrite(&self, _id: &str, policy: Value) -> Result<(), Silent> {
+    async fn rewrite(&self, _id: &str, policy: Value) -> Result<(), Not> {
         if !self.writing.lock().is_ok_and(|writing| *writing) {
-            return Err(Silent);
+            return Err(Not::Answered);
         }
         self.note("written");
         if let Ok(mut held) = self.account.lock() {
@@ -153,6 +158,7 @@ impl Keeping for House {
             .kept
             .last()
             .map_or("nothing", |lock| match lock.standing {
+                Standing::Seen => "seen",
                 Standing::Taking(_) => "taking",
                 Standing::Held(_) => "held",
                 Standing::Lifted => "lifted",
@@ -186,7 +192,14 @@ async fn a_fresh_lock_is_recorded_first_and_then_taken_over() {
     assert_eq!(ended, Ok(()));
     assert_eq!(
         house.happened(),
-        ["kept nothing", "kept taking", "written", "kept held"]
+        [
+            "kept nothing",
+            "kept nothing",
+            "kept seen",
+            "kept taking",
+            "written",
+            "kept held"
+        ]
     );
     assert_eq!(house.of("IsDisabled"), json!(false));
     assert_eq!(house.of("AuthenticationProviderId"), json!(NOBODY));
@@ -265,7 +278,10 @@ async fn an_account_a_restore_switched_off_stays_off_beside_an_old_lock() {
     locks.seen.at = FELL - 100;
     let (locks, _) = house.pass(FELL + FRESH_FOR + 1, locks).await;
 
-    assert_eq!(house.happened(), ["kept not told"]);
+    assert_eq!(
+        house.happened(),
+        ["kept nothing", "kept seen", "kept not told"]
+    );
     assert_eq!(house.of("IsDisabled"), json!(true));
     assert_eq!(stands(&locks), [Standing::NotTold(Untold::Late)]);
 }
@@ -278,7 +294,10 @@ async fn an_account_switched_off_with_its_count_at_none_stays_off_beside_a_fresh
 
     let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
 
-    assert_eq!(house.happened(), ["kept nothing", "kept not told"]);
+    assert_eq!(
+        house.happened(),
+        ["kept nothing", "kept nothing", "kept seen", "kept not told"]
+    );
     assert_eq!(house.of("IsDisabled"), json!(true));
     assert_eq!(stands(&locks), [Standing::NotTold(Untold::Uncounted)]);
 }
@@ -371,7 +390,7 @@ async fn a_lock_that_fell_while_the_service_was_down_is_recorded_even_after_a_fi
         ..House::locked()
     };
     let (locks, _) = quiet.pass(FELL - 60, Locks::default()).await;
-    assert_eq!(quiet.happened(), ["kept nothing"]);
+    assert_eq!(quiet.happened(), ["kept nothing", "kept nothing"]);
 
     let (locks, _) = House::locked().pass(FELL + 3_600, locks).await;
 
@@ -396,7 +415,7 @@ async fn an_administrator_is_let_in_again_the_same_way() {
 #[tokio::test]
 async fn nothing_is_taken_over_where_the_record_cannot_be_written() {
     let house = House::locked();
-    for before in [0, 1] {
+    for before in 0..4 {
         if let Ok(mut left) = house.keeping.lock() {
             *left = before;
         }
@@ -404,8 +423,9 @@ async fn nothing_is_taken_over_where_the_record_cannot_be_written() {
         let (locks, ended) = house.pass(FELL + 5, Locks::default()).await;
 
         assert_eq!(ended, Err(Short::Unkept), "{before}");
-        assert!(locks.kept.is_empty(), "{before}");
+        assert!(matches!(stands(&locks).as_slice(), [] | [Standing::Seen]));
         assert_eq!(house.of("IsDisabled"), json!(true), "{before}");
+        assert!(!house.happened().contains(&"written".to_owned()));
     }
 }
 
@@ -428,7 +448,7 @@ async fn a_takeover_cut_off_before_the_server_answered_is_made_at_the_next_pass(
 async fn a_takeover_cut_off_after_the_server_wrote_it_is_carried_on() {
     let house = House::locked();
     if let Ok(mut left) = house.keeping.lock() {
-        *left = 2;
+        *left = 4;
     }
     let (_, ended) = house.pass(FELL + 5, Locks::default()).await;
     assert_eq!(ended, Err(Short::Unkept));
@@ -543,7 +563,7 @@ async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
 
 impl crate::jellyfin::Server for House {
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
-        self.account_of(id).await
+        Ok(self.account_of(id).await?)
     }
 
     async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
@@ -551,7 +571,7 @@ impl crate::jellyfin::Server for House {
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
-        self.rewrite(id, policy).await
+        Ok(self.rewrite(id, policy).await?)
     }
 
     async fn remove(&self, _id: &str) -> Result<(), Silent> {
