@@ -23,6 +23,7 @@ impl Fake {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
                 has_password: Some(false),
+                signed_in_by: None,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -195,6 +196,25 @@ async fn an_account_with_a_password_is_left_as_claimed() {
         Some(Outcome::Left(Left::Claimed))
     );
     assert!(server.written().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_another_provider_signs_in_is_left_as_claimed_whatever_is_said_of_its_password()
+{
+    for claimed in [Claimed::HasPassword, Claimed::OwnWrites, Claimed::Unknown] {
+        for has_password in [None, Some(false), Some(true)] {
+            let server = Fake::with(|account| {
+                account.has_password = has_password;
+                account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
+            });
+
+            assert_eq!(
+                outcome(&server, claimed).await,
+                Some(Outcome::Left(Left::Claimed))
+            );
+            assert!(server.written().is_empty());
+        }
+    }
 }
 
 #[tokio::test]

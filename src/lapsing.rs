@@ -7,8 +7,9 @@
 //!
 //! **Nothing is removed on doubt, and nothing is left open on it.** A removal needs every
 //! guard to hold on reads made just before the call: the table names the account, it is
-//! no administrator, it has no password, nobody was ever seen in it, and the table, read
-//! again, still names it under the same issue time. Where whether it was claimed cannot be
+//! no administrator, it has no password and no other provider than Jellyfin's own signs it
+//! in, nobody was ever seen in it, and the table, read again, still names it under the same
+//! issue time. Where whether it was claimed cannot be
 //! read, it is switched off and kept. An account the server answers for under another id
 //! is neither touched nor recorded, and a read that does not answer is tried again on the
 //! next pass.
@@ -100,7 +101,9 @@ where
     if !still_named(&fresh, invitation) {
         return Some(Outcome::Left(Left::Reoffered));
     }
-    if fresh.claimed == Claimed::HasPassword && account.has_password == Some(true) {
+    if account.signed_in_by.is_some()
+        || (fresh.claimed == Claimed::HasPassword && account.has_password == Some(true))
+    {
         return Some(Outcome::Left(Left::Claimed));
     }
     let unclaimed = match server
