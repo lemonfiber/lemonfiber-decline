@@ -8,7 +8,8 @@ use axum::{Json, Router};
 use lemonfiber_pinned::Https;
 use serde_json::{json, Value};
 
-use super::{account, claimed, disabled, iso, seconds, Jellyfin, Server, Silent};
+use super::{account, claimed, disabled, iso, locked, seconds, Jellyfin, Server, Silent};
+use crate::locking::{Entry, Locking as _};
 
 #[test]
 fn an_account_is_read_from_its_policy() {
@@ -364,4 +365,54 @@ async fn an_id_that_would_step_out_of_its_path_reaches_nothing() {
         .map(|heard| heard.removed.clone())
         .unwrap_or_default();
     assert!(removed.is_empty());
+}
+
+#[test]
+fn every_lock_the_server_wrote_down_is_read_and_nothing_else() {
+    let entry = json!({"Id": 7, "Type": "UserLockedOut", "UserId": "8C7A-0001", "Date": "2026-10-01T00:00:00.5Z"});
+    let other = json!({"Id": 8, "Type": "UserPasswordChanged", "UserId": "8c7a0001"});
+
+    assert_eq!(
+        locked(&json!({"Items": [entry, other]})),
+        Some(vec![Entry {
+            number: 7,
+            account: "8c7a0001".to_owned(),
+            at: 1_790_812_800,
+        }])
+    );
+    assert_eq!(locked(&json!({"Items": []})), Some(Vec::new()));
+    assert_eq!(locked(&json!({})), None);
+}
+
+#[test]
+fn a_lock_that_cannot_be_read_whole_is_never_passed_over() {
+    let whole =
+        json!({"Id": 7, "Type": "UserLockedOut", "UserId": "8c7a", "Date": "2026-10-01T00:00:00Z"});
+    for field in ["Id", "UserId", "Date"] {
+        let mut entry = whole.clone();
+        if let Some(fields) = entry.as_object_mut() {
+            fields.remove(field);
+        }
+
+        assert_eq!(locked(&json!({"Items": [whole, entry]})), None, "{field}");
+    }
+}
+
+#[tokio::test]
+async fn looking_for_locks_reads_the_log_and_a_failure_is_silent() {
+    let (base, heard) = fake(StatusCode::OK);
+    let server = jellyfin(base);
+
+    assert_eq!(server.locked_since(0).await, Ok(Vec::new()));
+    assert!(server
+        .account_of("known")
+        .await
+        .is_ok_and(|one| one.is_some()));
+    assert_eq!(server.rewrite("known", json!({"Kept": 3})).await, Ok(()));
+    let sent = heard
+        .lock()
+        .map(|heard| heard.policies.clone())
+        .unwrap_or_default();
+    assert_eq!(sent, vec![json!({"Kept": 3})]);
+    assert_eq!(jellyfin(nowhere()).locked_since(0).await, Err(Silent));
 }

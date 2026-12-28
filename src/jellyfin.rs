@@ -2,19 +2,23 @@
 //!
 //! It reads an account, reads whether that account's password moved since the
 //! invitation was issued, writes the account's policy back disabled, and removes an
-//! account. Each call is made server-side for one account the core's table names;
-//! nothing a browser sends is passed through.
+//! account. It reads which accounts the server locked for wrong passwords, and writes the
+//! policy of one back. Each call is made server-side for one account the core's table names
+//! or the server itself locked; nothing a browser sends is passed through.
 
 use lemonfiber_pinned::Https;
 use serde_json::Value;
 
 use crate::formats::decline::Key;
+use crate::locking::{Entry, Locking};
 
 /// An account as the service needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Account {
     /// The identifier the server answered with, where it answered with one.
     pub(crate) id: Option<String>,
+    /// The name somebody signs in to it with, where the server gave one.
+    pub(crate) name: Option<String>,
     /// Whether the server says a password is set on it, where it says.
     pub(crate) has_password: Option<bool>,
     /// The provider its policy names to sign it in, where that is another than Jellyfin's
@@ -63,6 +67,9 @@ pub(crate) struct Jellyfin {
 
 /// What the server calls a password being set on an account, or taken off it.
 const PASSWORD_MOVED: &str = "UserPasswordChanged";
+
+/// What the server calls an account it switched off itself for wrong passwords.
+const LOCKED_OUT: &str = "UserLockedOut";
 
 /// The id of the provider Jellyfin itself signs its accounts in by.
 const OWN_PROVIDER: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
@@ -123,15 +130,7 @@ impl Server for Jellyfin {
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
-        let answer = self
-            .client
-            .post(self.at(&format!("/Users/{id}/Policy"))?)
-            .header("Authorization", self.authorisation())
-            .json(&disabled(policy))
-            .send()
-            .await
-            .map_err(|_| Silent)?;
-        succeeded(&answer)
+        self.rewrite(id, disabled(policy)).await
     }
 
     async fn remove(&self, id: &str) -> Result<(), Silent> {
@@ -139,6 +138,34 @@ impl Server for Jellyfin {
             .client
             .delete(self.at(&format!("/Users/{id}"))?)
             .header("Authorization", self.authorisation())
+            .send()
+            .await
+            .map_err(|_| Silent)?;
+        succeeded(&answer)
+    }
+}
+
+impl Locking for Jellyfin {
+    async fn locked_since(&self, since: u64) -> Result<Vec<Entry>, Silent> {
+        let from = iso(since);
+        let asked = [("type", LOCKED_OUT), ("minDate", from.as_str())];
+        let entries = self
+            .get("/System/ActivityLog/Entries", &asked)
+            .await?
+            .ok_or(Silent)?;
+        locked(&entries).ok_or(Silent)
+    }
+
+    async fn account_of(&self, id: &str) -> Result<Option<Account>, Silent> {
+        self.account(id).await
+    }
+
+    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Silent> {
+        let answer = self
+            .client
+            .post(self.at(&format!("/Users/{id}/Policy"))?)
+            .header("Authorization", self.authorisation())
+            .json(&policy)
             .send()
             .await
             .map_err(|_| Silent)?;
@@ -165,6 +192,7 @@ fn account(user: &Value) -> Option<Account> {
     };
     Some(Account {
         id: user.get("Id").and_then(Value::as_str).map(str::to_owned),
+        name: user.get("Name").and_then(Value::as_str).map(str::to_owned),
         has_password: user.get("HasPassword").and_then(Value::as_bool),
         signed_in_by: policy
             .get("AuthenticationProviderId")
@@ -200,6 +228,27 @@ fn claimed(entries: &Value, id: &str, since: u64) -> Option<bool> {
     }))
 }
 
+/// Every entry of an account the server locked, or nothing where they hold no list of
+/// entries or one of them cannot be read whole: a lock is never passed over on doubt.
+fn locked(entries: &Value) -> Option<Vec<Entry>> {
+    entries
+        .get("Items")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter(|entry| entry.get("Type").and_then(Value::as_str) == Some(LOCKED_OUT))
+        .map(|entry| {
+            Some(Entry {
+                number: entry.get("Id").and_then(Value::as_u64)?,
+                account: normalised(entry.get("UserId").and_then(Value::as_str)?),
+                at: entry
+                    .get("Date")
+                    .and_then(Value::as_str)
+                    .and_then(seconds)?,
+            })
+        })
+        .collect()
+}
+
 /// An account identifier without the hyphens one form of it carries.
 pub(crate) fn normalised(id: &str) -> String {
     id.replace('-', "").to_ascii_lowercase()
@@ -214,7 +263,7 @@ fn disabled(mut policy: Value) -> Value {
 }
 
 /// `seconds` since the Unix epoch as the server takes a date, in RFC 3339.
-fn iso(seconds: u64) -> String {
+pub(crate) fn iso(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()
         .and_then(|at| jiff::Timestamp::from_second(at).ok())

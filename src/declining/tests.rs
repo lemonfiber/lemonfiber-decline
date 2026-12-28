@@ -19,6 +19,7 @@ impl Fake {
         Self {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
+                name: Some("ana".to_owned()),
                 has_password: Some(false),
                 signed_in_by: None,
                 seen: false,
