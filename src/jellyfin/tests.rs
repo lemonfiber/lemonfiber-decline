@@ -8,6 +8,7 @@ use axum::{Json, Router};
 use lemonfiber_pinned::Https;
 use serde_json::{json, Value};
 
+mod listing;
 mod log;
 
 use super::{account, claimed, disabled, iso, locked, seconds, By, Jellyfin, Server, Silent};

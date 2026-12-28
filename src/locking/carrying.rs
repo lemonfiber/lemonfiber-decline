@@ -136,7 +136,7 @@ fn lifted(policy: &Value, aside: &SetAside) -> Option<Value> {
 }
 
 /// `policy` with each of `fields` written.
-fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -> Value {
+pub(super) fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -> Value {
     if let Some(held) = policy.as_object_mut() {
         for (field, value) in fields {
             held.insert(field.to_owned(), value);

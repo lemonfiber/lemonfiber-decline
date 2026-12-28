@@ -27,6 +27,8 @@ struct Street {
     unread: Refused,
     unwritten: Refused,
     unlisted: Option<Not>,
+    /// Whether the list of accounts names each without the server's identifier for it.
+    nameless: bool,
     /// What every read and write comes to, whichever account it is for.
     down: Mutex<Option<Not>>,
 }
@@ -132,6 +134,10 @@ impl Locking for Street {
         Ok(all
             .map(|(id, policy)| read(&id, policy))
             .filter(|one| one.signed_in_by == By::Nobody)
+            .map(|one| Account {
+                id: one.id.filter(|_| !self.nameless),
+                ..one
+            })
             .collect())
     }
 
@@ -312,13 +318,15 @@ async fn a_server_that_is_not_ready_or_refuses_the_key_marks_no_account_as_refus
             assert_eq!(stands(&locks, name), Some(Standing::Lifted));
         }
 
-        let new = Street::locked(&["ana"]);
+        let new = Street::locked(&["ana", "ben"]);
         new.goes_down(Some(not));
         let (locks, ended) = new.pass(FELL + 5, Locks::default()).await;
         assert_eq!((locks.kept.len(), ended), (0, Err(short)));
         new.goes_down(None);
         let (locks, _) = new.pass(FELL + 60, locks).await;
-        assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+        for name in ["ana", "ben"] {
+            assert!(matches!(stands(&locks, name), Some(Standing::Held(_))));
+        }
     }
 }
 
@@ -338,4 +346,18 @@ async fn a_lock_written_down_after_a_newer_one_was_met_is_met_too() {
     for name in ["ana", "ben"] {
         assert!(matches!(stands(&locks, name), Some(Standing::Held(_))));
     }
+}
+
+#[tokio::test]
+async fn an_account_no_password_opens_that_the_server_names_without_its_id_is_passed_by() {
+    let mut street = Street::locked(&["ana", "ben"]);
+    let _ = street.pass(FELL + 5, Locks::default()).await;
+    street.nameless = true;
+    let mut lost = Locks::default();
+    lost.seen.at = FELL + 5;
+
+    let (locks, ended) = street.pass(FELL + HELD_FOR, lost).await;
+
+    assert_eq!(ended, Ok(()));
+    assert!(locks.kept.is_empty() && locks.reconciled);
 }

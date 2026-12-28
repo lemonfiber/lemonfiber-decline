@@ -44,7 +44,8 @@ fn keeping(entries: Vec<Value>) -> Reached {
     answering(Router::new().route("/System/ActivityLog/Entries", get(answer)))
 }
 
-fn answering(app: Router) -> Reached {
+/// Where `app` answers.
+pub(super) fn answering(app: Router) -> Reached {
     lemonfiber_pinned::fake::tls(app).map_or_else(nowhere, |served| Reached {
         base: served.base.to_string(),
         pin: served.pin,
