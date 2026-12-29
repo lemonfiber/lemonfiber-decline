@@ -6,12 +6,13 @@ use crate::formats::decline::{
 use serde_json::{json, Value};
 
 use super::{swept, Taking};
-use crate::jellyfin::{Account, Server, Silent};
+use crate::jellyfin::{Account, By, Server, Silent};
+use crate::locking::Not;
 
 /// A media server answering as told, and remembering every write it was asked for.
 struct Fake {
     account: Result<Option<Account>, Silent>,
-    claimed: Result<bool, Silent>,
+    claimed: Result<bool, Not>,
     writing: Result<(), Silent>,
     written: Mutex<Vec<String>>,
 }
@@ -22,8 +23,8 @@ impl Fake {
         Self {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
-                has_password: Some(false),
-                signed_in_by: None,
+                name: Some("ana".to_owned()),
+                signed_in_by: By::Own,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -57,8 +58,8 @@ impl Server for Fake {
         self.account.clone()
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+        self.claimed
     }
 
     async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
@@ -188,32 +189,15 @@ async fn an_administrator_is_never_removed_or_switched_off() {
 }
 
 #[tokio::test]
-async fn an_account_with_a_password_is_left_as_claimed() {
-    let server = Fake::with(|account| account.has_password = Some(true));
-
-    assert_eq!(
-        outcome(&server, Claimed::HasPassword).await,
-        Some(Outcome::Left(Left::Claimed))
-    );
-    assert!(server.written().is_empty());
-}
-
-#[tokio::test]
-async fn an_account_another_provider_signs_in_is_left_as_claimed_whatever_is_said_of_its_password()
-{
+async fn an_account_another_provider_signs_in_is_left_as_claimed() {
     for claimed in [Claimed::HasPassword, Claimed::OwnWrites, Claimed::Unknown] {
-        for has_password in [None, Some(false), Some(true)] {
-            let server = Fake::with(|account| {
-                account.has_password = has_password;
-                account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
-            });
+        let server = Fake::with(|account| account.signed_in_by = By::Another);
 
-            assert_eq!(
-                outcome(&server, claimed).await,
-                Some(Outcome::Left(Left::Claimed))
-            );
-            assert!(server.written().is_empty());
-        }
+        assert_eq!(
+            outcome(&server, claimed).await,
+            Some(Outcome::Left(Left::Claimed))
+        );
+        assert!(server.written().is_empty());
     }
 }
 
@@ -227,17 +211,6 @@ async fn an_account_whose_password_moved_since_the_issue_time_is_left_as_claimed
         Some(Outcome::Left(Left::Claimed))
     );
     assert!(server.written().is_empty());
-}
-
-#[tokio::test]
-async fn an_account_that_does_not_say_whether_it_has_a_password_is_switched_off_not_removed() {
-    let server = Fake::with(|account| account.has_password = None);
-
-    assert_eq!(
-        outcome(&server, Claimed::HasPassword).await,
-        Some(Outcome::SwitchedOff)
-    );
-    assert_eq!(server.written(), vec!["disable 8c7a".to_owned()]);
 }
 
 #[tokio::test]
@@ -346,11 +319,13 @@ async fn a_server_that_does_not_answer_is_asked_again_on_the_next_pass() {
 #[tokio::test]
 async fn an_account_whose_claim_cannot_be_read_is_switched_off_and_kept() {
     for claimed in [Claimed::HasPassword, Claimed::OwnWrites] {
-        let mut unsure = Fake::untouched();
-        unsure.claimed = Err(Silent);
+        for not in [Not::Answered, Not::Given] {
+            let mut unsure = Fake::untouched();
+            unsure.claimed = Err(not);
 
-        assert_eq!(outcome(&unsure, claimed).await, Some(Outcome::SwitchedOff));
-        assert_eq!(unsure.written(), vec!["disable 8c7a".to_owned()]);
+            assert_eq!(outcome(&unsure, claimed).await, Some(Outcome::SwitchedOff));
+            assert_eq!(unsure.written(), vec!["disable 8c7a".to_owned()]);
+        }
     }
 }
 
@@ -390,16 +365,6 @@ async fn an_account_the_server_no_longer_holds_is_recorded_as_gone() {
         Some(Outcome::Left(Left::Gone))
     );
     assert!(server.written().is_empty());
-}
-
-#[tokio::test]
-async fn on_a_line_that_reports_every_account_as_having_a_password_own_writes_decides() {
-    let server = Fake::with(|account| account.has_password = Some(true));
-
-    assert_eq!(
-        outcome(&server, Claimed::OwnWrites).await,
-        Some(Outcome::Removed)
-    );
 }
 
 #[tokio::test]
@@ -446,5 +411,58 @@ async fn a_declined_invitation_or_one_already_taken_back_is_not_taken_back() {
 
         assert_eq!(after.lapses.len(), held);
         assert!(server.written().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_account_somebody_claimed_is_left_as_claimed_even_where_it_is_switched_off() {
+    let mut server = Fake::with(|account| account.disabled = true);
+    server.claimed = Ok(true);
+
+    let outcome = outcome(&server, Claimed::HasPassword).await;
+
+    assert_eq!(outcome, Some(Outcome::Left(Left::Claimed)));
+    assert!(server.written().is_empty());
+}
+
+#[tokio::test]
+async fn an_account_whose_sign_in_is_not_known_is_switched_off_and_never_removed() {
+    let server = Fake::with(|account| account.signed_in_by = By::Nobody);
+
+    let outcome = outcome(&server, Claimed::HasPassword).await;
+
+    assert_eq!(outcome, Some(Outcome::SwitchedOff));
+    assert_eq!(server.written(), ["disable 8c7a"]);
+}
+
+/// Somebody was in it, so it may be theirs: a server that does not answer is waited for, for
+/// an hour, and one that answers and does not say is not, as a reset nobody took up opens to
+/// whoever knows its name.
+#[tokio::test]
+async fn an_account_somebody_was_in_waits_an_hour_for_a_server_that_does_not_answer() {
+    let table = table(Claimed::HasPassword);
+    for (now, not, outcome) in [
+        (2_000, Not::Answered, None),
+        (2_000 + 3_599, Not::Answered, None),
+        (2_000 + 3_599, Not::Keyed, None),
+        (2_000 + 3_600, Not::Answered, Some(Outcome::SwitchedOff)),
+        (2_000, Not::Given, Some(Outcome::SwitchedOff)),
+    ] {
+        let mut server = Fake::with(|account| account.seen = true);
+        server.claimed = Err(not);
+
+        let lapses = pass(
+            now,
+            &table,
+            &Refusals::default(),
+            Lapses::default(),
+            &server,
+            Some(table.clone()),
+        )
+        .await;
+
+        let came = lapses.of(&TokenHash::of("token")).map(|one| one.outcome);
+        assert_eq!(came, outcome, "{now}");
+        assert_eq!(server.written().is_empty(), outcome.is_none(), "{now}");
     }
 }

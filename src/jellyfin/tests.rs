@@ -8,7 +8,11 @@ use axum::{Json, Router};
 use lemonfiber_pinned::Https;
 use serde_json::{json, Value};
 
-use super::{account, claimed, disabled, iso, seconds, Jellyfin, Server, Silent};
+mod listing;
+mod log;
+
+use super::{account, claimed, disabled, iso, locked, seconds, By, Jellyfin, Server, Silent};
+use crate::locking::{Entry, Locking as _, Not};
 
 #[test]
 fn an_account_is_read_from_its_policy() {
@@ -46,17 +50,7 @@ fn an_account_carries_the_id_the_server_answered_with_where_it_gave_one() {
 }
 
 #[test]
-fn an_account_says_whether_it_has_a_password_only_where_the_server_does() {
-    let policy = json!({"IsAdministrator": false});
-    let said = account(&json!({"Id": "1", "HasPassword": false, "Policy": policy.clone()}));
-    let unsaid = account(&json!({"Id": "1", "Policy": policy}));
-
-    assert_eq!(said.map(|one| one.has_password), Some(Some(false)));
-    assert_eq!(unsaid.map(|one| one.has_password), Some(None));
-}
-
-#[test]
-fn an_account_says_who_signs_it_in_only_where_that_is_another_provider_than_jellyfins_own() {
+fn an_account_says_whether_jellyfin_another_provider_or_nobody_signs_it_in() {
     let named =
         |policy: Value| account(&json!({"Id": "1", "Policy": policy})).map(|one| one.signed_in_by);
     let by = |provider: Value| {
@@ -65,16 +59,18 @@ fn an_account_says_who_signs_it_in_only_where_that_is_another_provider_than_jell
     let own = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
     let other = "Jellyfin.Plugin.LDAP_Auth.LdapAuthenticationProviderPlugin";
 
-    assert_eq!(named(json!({"IsAdministrator": false})), Some(None));
+    assert_eq!(named(json!({"IsAdministrator": false})), Some(By::Own));
     for provider in [
         json!(null),
         json!(""),
         json!(own),
         json!(own.to_uppercase()),
     ] {
-        assert_eq!(by(provider), Some(None));
+        assert_eq!(by(provider), Some(By::Own));
     }
-    assert_eq!(by(json!(other)), Some(Some(other.to_owned())));
+    assert_eq!(by(json!(other)), Some(By::Another));
+    let nobody = "jellyfin.server.implementations.users.InvalidAuthProvider";
+    assert_eq!(by(json!(nobody)), Some(By::Nobody));
 }
 
 #[test]
@@ -104,33 +100,24 @@ fn an_account_signed_in_to_or_used_has_been_seen_and_one_neither_has_not() {
 
 #[test]
 fn a_password_moved_after_the_invitation_is_a_claim() {
-    let entries = json!({"Items": [
-        {"Type": "UserPasswordChanged", "UserId": "8c7a-0001", "Date": "2026-10-03T10:00:00.1234567Z"}
-    ]});
+    let entries = [
+        json!({"Type": "UserPasswordChanged", "UserId": "8c7a-0001", "Date": "2026-10-03T10:00:00.1234567Z"}),
+    ];
     let issued = seconds("2026-10-03T09:00:00Z").unwrap_or_default();
 
-    assert_eq!(claimed(&entries, "8C7A0001", issued), Some(true));
+    assert!(claimed(&entries, "8C7A0001", issued));
 }
 
 #[test]
 fn a_password_moved_before_the_invitation_or_on_another_account_is_not() {
-    let entries = json!({"Items": [
-        {"Type": "UserPasswordChanged", "UserId": "8c7a0001", "Date": "2026-10-03T08:00:00Z"},
-        {"Type": "UserPasswordChanged", "UserId": "ffff", "Date": "2026-10-03T10:00:00Z"},
-        {"Type": "UserCreated", "UserId": "8c7a0001", "Date": "2026-10-03T10:00:00Z"}
-    ]});
+    let entries = [
+        json!({"Type": "UserPasswordChanged", "UserId": "8c7a0001", "Date": "2026-10-03T08:00:00Z"}),
+        json!({"Type": "UserPasswordChanged", "UserId": "ffff", "Date": "2026-10-03T10:00:00Z"}),
+        json!({"Type": "UserCreated", "UserId": "8c7a0001", "Date": "2026-10-03T10:00:00Z"}),
+    ];
     let issued = seconds("2026-10-03T09:00:00Z").unwrap_or_default();
 
-    assert_eq!(claimed(&entries, "8c7a0001", issued), Some(false));
-}
-
-#[test]
-fn an_activity_log_holding_no_list_of_entries_says_nothing() {
-    let issued = seconds("2026-10-03T09:00:00Z").unwrap_or_default();
-
-    for entries in [json!({}), json!({"Items": "none"}), json!([])] {
-        assert_eq!(claimed(&entries, "8c7a0001", issued), None);
-    }
+    assert!(!claimed(&entries, "8c7a0001", issued));
 }
 
 #[test]
@@ -138,10 +125,8 @@ fn a_password_moved_at_a_time_that_cannot_be_read_is_a_claim() {
     let issued = seconds("2026-10-03T09:00:00Z").unwrap_or_default();
 
     for date in [json!("yesterday"), json!(null), json!(7)] {
-        let entries = json!({"Items": [
-            {"Type": "UserPasswordChanged", "UserId": "8c7a0001", "Date": date}
-        ]});
-        assert_eq!(claimed(&entries, "8c7a0001", issued), Some(true));
+        let entry = json!({"Type": "UserPasswordChanged", "UserId": "8c7a0001", "Date": date});
+        assert!(claimed(&[entry], "8c7a0001", issued));
     }
 }
 
@@ -228,8 +213,9 @@ fn fake(status: StatusCode) -> (Reached, Ear) {
         StatusCode::NO_CONTENT
     };
     let entries = || async {
-        Json(json!({"Items": [
-            {"Type": "UserPasswordChanged", "UserId": "known", "Date": "2026-10-03T10:00:00Z"}
+        Json(json!({"TotalRecordCount": 2, "Items": [
+            {"Type": "UserPasswordChanged", "UserId": "known", "Date": "2026-10-03T10:00:00Z"},
+            {"Type": "UserCreated", "UserId": "known", "Date": "2026-10-03T08:00:00Z"}
         ]}))
     };
     let app = Router::new()
@@ -364,4 +350,73 @@ async fn an_id_that_would_step_out_of_its_path_reaches_nothing() {
         .map(|heard| heard.removed.clone())
         .unwrap_or_default();
     assert!(removed.is_empty());
+}
+
+#[test]
+fn every_lock_the_server_wrote_down_is_read_and_nothing_else() {
+    let entry = json!({"Id": 7, "Type": "UserLockedOut", "UserId": "8C7A-0001", "Date": "2026-10-01T00:00:00.5Z"});
+    let other = json!({"Id": 8, "Type": "UserPasswordChanged", "UserId": "8c7a0001"});
+
+    assert_eq!(
+        locked(&[entry, other]),
+        [Ok(Entry {
+            number: 7,
+            account: "8c7a0001".to_owned(),
+            at: 1_790_812_800,
+        })]
+    );
+}
+
+#[test]
+fn a_lock_that_cannot_be_read_whole_stands_by_its_number_beside_the_others() {
+    let whole =
+        json!({"Id": 7, "Type": "UserLockedOut", "UserId": "8c7a", "Date": "2026-10-01T00:00:00Z"});
+    for field in ["Id", "UserId", "Date"] {
+        let mut entry = whole.clone();
+        if let Some(fields) = entry.as_object_mut() {
+            fields.remove(field);
+        }
+
+        let read = locked(&[whole.clone(), entry]);
+        let number = (field != "Id").then_some(7);
+
+        assert!(
+            matches!(read.as_slice(), [Ok(_), Err(said)] if *said == number),
+            "{field}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn looking_for_locks_reads_the_log_and_a_failure_is_silent() {
+    let (base, heard) = fake(StatusCode::OK);
+    let server = jellyfin(base);
+
+    assert_eq!(server.locked_since(0).await, Ok(Vec::new()));
+    assert!(server
+        .account_of("known")
+        .await
+        .is_ok_and(|one| one.is_some()));
+    assert_eq!(server.rewrite("known", json!({"Kept": 3})).await, Ok(()));
+    let sent = heard
+        .lock()
+        .map(|heard| heard.policies.clone())
+        .unwrap_or_default();
+    assert_eq!(sent, vec![json!({"Kept": 3})]);
+    assert_eq!(
+        jellyfin(nowhere()).locked_since(0).await,
+        Err(Not::Answered)
+    );
+    assert_eq!(server.rewrite("refuses", json!({})).await, Err(Not::Given));
+    for (status, not) in [
+        (StatusCode::INTERNAL_SERVER_ERROR, Not::Given),
+        (StatusCode::FORBIDDEN, Not::Given),
+        (StatusCode::UNAUTHORIZED, Not::Keyed),
+        (StatusCode::BAD_GATEWAY, Not::Answered),
+        (StatusCode::SERVICE_UNAVAILABLE, Not::Answered),
+        (StatusCode::GATEWAY_TIMEOUT, Not::Answered),
+    ] {
+        let (failing, _) = fake(status);
+        assert_eq!(jellyfin(failing).account_of("known").await, Err(not));
+    }
 }

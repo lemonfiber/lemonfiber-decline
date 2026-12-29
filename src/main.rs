@@ -4,7 +4,9 @@
 //! policy, and is the only thing that serves the decline address. It shows the
 //! invitation a token names, and on a refusal disables the account made for it and
 //! records the refusal for the core. Once a minute it takes back every invitation whose
-//! window has closed, and records what it did. It speaks `invite.decline` to the core on a
+//! window has closed, and records what it did. Every ten seconds it looks whether the media
+//! server locked an account for wrong passwords, and lets it in again after a quarter of an
+//! hour. It speaks `invite.decline` to the core on a
 //! port of its own.
 
 mod declining;
@@ -13,6 +15,7 @@ mod holding;
 mod jellyfin;
 mod lapsing;
 mod limit;
+mod locking;
 mod page;
 mod serving;
 mod settings;
@@ -49,7 +52,8 @@ async fn main() -> ExitCode {
             };
             tokio::select! {
                 code = serving::serve(LISTEN, service.clone(), stopped) => code,
-                () = serving::lapsing(service) => ExitCode::FAILURE,
+                () = serving::lapsing(service.clone()) => ExitCode::FAILURE,
+                () = serving::locking(service) => ExitCode::FAILURE,
                 stopped = speaking::serve(CONTRACT, &config) => {
                     eprintln!("decline: invite.decline is not answered on {CONTRACT}: {stopped:?}");
                     ExitCode::FAILURE

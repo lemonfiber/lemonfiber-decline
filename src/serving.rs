@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::formats::decline::{Claimed, File, Key, Lapses, Refusals, Table};
+use crate::formats::lock::Locks;
 use crate::formats::Unreadable;
 use axum::extract::{ConnectInfo, Path as Route, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -21,6 +22,7 @@ use crate::declining::{decline, standing, Standing};
 use crate::jellyfin::Jellyfin;
 use crate::lapsing::Taking;
 use crate::limit::{Limit, Limiter};
+use crate::locking::Beneath;
 use crate::page::{page, Said};
 use crate::settings::Settings;
 
@@ -28,6 +30,10 @@ use crate::settings::Settings;
 /// invitations share one lock, so a call left hanging would hold up every refusal
 /// behind it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+mod looking;
+
+pub(crate) use looking::locking;
 
 /// What every request is answered with: the settings, the rate limit, and the one
 /// lock that keeps two refusals, or a refusal and a pass over lapsed invitations, from
@@ -120,6 +126,11 @@ async fn declined(
         Ok(refusals) => (refusals, None),
         Err(unreadable) => (Refusals::default(), Some(unreadable)),
     };
+    let locks = held(config).await;
+    let server = Beneath {
+        server: &server,
+        locks: &locks,
+    };
     let (standing, after) = decline(&token, at, &table, refusals, &server).await;
     if standing == Standing::Declined && !refusal_recorded(config, unread, &after, at).await {
         eprintln!("decline: the account was disabled and the refusal could not be recorded");
@@ -138,15 +149,8 @@ async fn refusal_recorded(
     at: u64,
 ) -> bool {
     if let Some(unreadable) = unread {
-        match crate::holding::set_aside(config, File::Refusals.name(), at).await {
-            Ok(aside) => eprintln!(
-                "decline: {unreadable}, so it is kept as {} and a fresh record is started",
-                aside.display()
-            ),
-            Err(error) => {
-                eprintln!("decline: {unreadable}, and it could not be set aside: {error}");
-                return false;
-            }
+        if !fresh(config, File::Refusals, &unreadable, at).await {
+            return false;
         }
     }
     recorded(config, File::Refusals, &refusals.written()).await
@@ -183,6 +187,14 @@ async fn files(config: &Path) -> (Table, Result<Refusals, Unreadable>) {
         .and_then(|text| Table::read(&text).ok())
         .unwrap_or_else(|| Table::of(Claimed::Unknown, Vec::new()));
     (table, record(config, File::Refusals, Refusals::read).await)
+}
+
+/// The holds that stand, or none where their record cannot be read: an account whose sign-in
+/// takes no password is then switched off where it would be removed.
+async fn held(config: &Path) -> Locks {
+    record(config, File::Locks, Locks::read)
+        .await
+        .unwrap_or_default()
 }
 
 /// The record `file` in `config` as `parse` reads it: what it holds, nothing where it has
@@ -244,6 +256,11 @@ pub(crate) async fn lapsing(service: Arc<Service>) {
 /// removed: the pass switches off and removes none, and records what it did.
 pub(crate) async fn passed(service: &Service, at: u64) -> bool {
     let _recording = service.recording.lock().await;
+    took_back(service, at).await
+}
+
+/// [`passed`], where the caller holds the lock on what is recorded.
+async fn took_back(service: &Service, at: u64) -> bool {
     let config = &service.settings.config;
     let (table, read_refusals) = files(config).await;
     let read_lapses = record(config, File::Lapses, Lapses::read).await;
@@ -272,6 +289,11 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
         }
         None => Taking::Whole,
     };
+    let locks = held(config).await;
+    let server = Beneath {
+        server: &server,
+        locks: &locks,
+    };
     let after = crate::lapsing::swept(
         at,
         &table,
@@ -285,6 +307,24 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
     read_lapses.is_err()
         || after == lapses
         || recorded(config, File::Lapses, &after.written()).await
+}
+
+/// Whether the record `file`, which is `unreadable`, was set aside so a fresh one can be
+/// started without losing what it held.
+async fn fresh(config: &Path, file: File, unreadable: &Unreadable, at: u64) -> bool {
+    match crate::holding::set_aside(config, file.name(), at).await {
+        Ok(aside) => {
+            eprintln!(
+                "decline: {unreadable}, so it is kept as {} and a fresh record is started",
+                aside.display()
+            );
+            true
+        }
+        Err(error) => {
+            eprintln!("decline: {unreadable}, and it could not be set aside: {error}");
+            false
+        }
+    }
 }
 
 /// Why a pass may remove no account, where it may not: a record of lapses or of refusals

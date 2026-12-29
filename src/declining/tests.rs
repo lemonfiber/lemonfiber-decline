@@ -4,12 +4,13 @@ use crate::formats::decline::{Claimed, Invitation, Refusal, Refusals, Table, Tok
 use serde_json::{json, Value};
 
 use super::{decline, standing, Standing};
-use crate::jellyfin::{Account, Server, Silent};
+use crate::jellyfin::{Account, By, Server, Silent};
+use crate::locking::Not;
 
 /// A media server answering as told, and remembering what it was asked to disable.
 struct Fake {
     account: Result<Option<Account>, Silent>,
-    claimed: Result<bool, Silent>,
+    claimed: Result<bool, Not>,
     disabling: Result<(), Silent>,
     disabled: Mutex<Vec<String>>,
 }
@@ -19,8 +20,8 @@ impl Fake {
         Self {
             account: Ok(Some(Account {
                 id: Some("8c7a".to_owned()),
-                has_password: Some(false),
-                signed_in_by: None,
+                name: Some("ana".to_owned()),
+                signed_in_by: By::Own,
                 seen: false,
                 administrator,
                 disabled,
@@ -45,8 +46,8 @@ impl Server for Fake {
         self.account.clone()
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Silent> {
-        self.claimed.clone()
+    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+        self.claimed
     }
 
     async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
@@ -173,7 +174,7 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
 async fn an_account_another_provider_signs_in_is_accepted_and_left_alone() {
     let mut server = Fake::holding(false, false);
     if let Ok(Some(account)) = server.account.as_mut() {
-        account.signed_in_by = Some("A.Plugin.Of.Its.Own".to_owned());
+        account.signed_in_by = By::Another;
     }
 
     let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
@@ -203,7 +204,7 @@ async fn a_silent_server_declines_nothing_at_any_step() {
             ..Fake::holding(false, false)
         },
         Fake {
-            claimed: Err(Silent),
+            claimed: Err(Not::Given),
             ..Fake::holding(false, false)
         },
         Fake {

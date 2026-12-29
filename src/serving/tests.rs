@@ -10,13 +10,16 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use super::{answers_ok, lapsing, now, passed, routes, Service};
 use crate::limit::Limit;
 use crate::settings::Settings;
+
+mod living;
+mod locking;
 
 /// A configuration directory of its own, removed when dropped.
 struct Config(PathBuf);
@@ -138,6 +141,12 @@ fn served(config: &Config, app: Router) -> String {
     served.base.to_string()
 }
 
+/// The media server's log holding `entries`, and one from long before them.
+fn log(mut entries: Vec<Value>) -> Json<Value> {
+    entries.push(json!({"Id": 0, "Type": "UserCreated", "Date": "2020-01-01T00:00:00Z"}));
+    Json(json!({"TotalRecordCount": entries.len(), "Items": entries}))
+}
+
 /// A media server that holds the account `known`, unclaimed, and takes its policy.
 fn jellyfin(config: &Config) -> String {
     let app = Router::new()
@@ -149,7 +158,7 @@ fn jellyfin(config: &Config) -> String {
         )
         .route(
             "/System/ActivityLog/Entries",
-            get(|| async { Json(json!({"Items": []})) }),
+            get(|| async { log(Vec::new()) }),
         )
         .route(
             "/Users/{id}/Policy",
@@ -552,7 +561,7 @@ fn jellyfin_holding_an_offer(config: &Config) -> String {
         )
         .route(
             "/System/ActivityLog/Entries",
-            get(|| async { Json(json!({"Items": []})) }),
+            get(|| async { log(Vec::new()) }),
         );
     served(config, app)
 }
@@ -635,7 +644,7 @@ fn jellyfin_remembering_writes(config: &Config) -> (String, Arc<std::sync::Mutex
         )
         .route(
             "/System/ActivityLog/Entries",
-            get(|| async { Json(json!({"Items": []})) }),
+            get(|| async { log(Vec::new()) }),
         );
     (served(config, app), writes)
 }

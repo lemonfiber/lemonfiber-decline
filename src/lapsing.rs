@@ -7,10 +7,12 @@
 //!
 //! **Nothing is removed on doubt, and nothing is left open on it.** A removal needs every
 //! guard to hold on reads made just before the call: the table names the account, it is
-//! no administrator, it has no password and no other provider than Jellyfin's own signs it
-//! in, nobody was ever seen in it, and the table, read again, still names it under the same
-//! issue time. Where whether it was claimed cannot be
-//! read, it is switched off and kept. An account the server answers for under another id
+//! no administrator, no other provider than Jellyfin's own signs it in, the server's log
+//! reaches back to the issue time and holds no claim since, nobody was ever seen in it, and
+//! the table, read again, still names it under the same issue time. Where whether it was
+//! claimed cannot be read, it is switched off and kept: at once where the server answers and
+//! does not say, and within the hour where it does not answer and somebody was in the
+//! account. An account the server answers for under another id
 //! is neither touched nor recorded, and a read that does not answer is tried again on the
 //! next pass.
 
@@ -18,7 +20,12 @@ use std::future::Future;
 
 use crate::formats::decline::{Claimed, Invitation, Lapse, Lapses, Left, Outcome, Refusals, Table};
 
-use crate::jellyfin::{normalised, Account, Server};
+use crate::jellyfin::{normalised, Account, By, Server};
+use crate::locking::Not;
+
+/// How long past its window an account somebody was in is left as it is while the server does
+/// not answer whether it was claimed, in seconds.
+const WAITS_FOR: u64 = 60 * 60;
 
 /// How far a pass may go in taking an invitation back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,7 +64,7 @@ where
         {
             continue;
         }
-        if let Some(outcome) = taken_back(invitation, server, &reread, taking).await {
+        if let Some(outcome) = taken_back(now, invitation, server, &reread, taking).await {
             lapses = lapses.with(Lapse {
                 token: invitation.token.clone(),
                 account: invitation.account.clone(),
@@ -74,6 +81,7 @@ where
 /// Take back the one invitation whose window has closed, and what came of it, or
 /// nothing where a read or a write did not answer.
 async fn taken_back<Reread, Read>(
+    now: u64,
     invitation: &Invitation,
     server: &impl Server,
     reread: &Reread,
@@ -91,9 +99,6 @@ where
     if account.administrator {
         return Some(Outcome::Left(Left::Administrator));
     }
-    if account.disabled {
-        return Some(Outcome::Left(Left::Disabled));
-    }
     if account.id.as_deref().map(normalised) != Some(normalised(&invitation.account)) {
         return None;
     }
@@ -101,9 +106,7 @@ where
     if !still_named(&fresh, invitation) {
         return Some(Outcome::Left(Left::Reoffered));
     }
-    if account.signed_in_by.is_some()
-        || (fresh.claimed == Claimed::HasPassword && account.has_password == Some(true))
-    {
+    if account.signed_in_by == By::Another {
         return Some(Outcome::Left(Left::Claimed));
     }
     let unclaimed = match server
@@ -112,8 +115,16 @@ where
     {
         Ok(true) => return Some(Outcome::Left(Left::Claimed)),
         Ok(false) => true,
+        Err(Not::Answered | Not::Keyed)
+            if account.seen && !account.disabled && now < waits_until(invitation) =>
+        {
+            return None;
+        }
         Err(_) => false,
     };
+    if account.disabled {
+        return Some(Outcome::Left(Left::Disabled));
+    }
     if unclaimed && taking == Taking::Whole && removable(&account, fresh.claimed) {
         server
             .remove(&invitation.account)
@@ -129,6 +140,13 @@ where
     }
 }
 
+/// Until when an account somebody was in waits for the server to answer whether it was claimed.
+/// After that it is switched off and kept: it may be a reset nobody took up, which opens to
+/// whoever knows its name.
+const fn waits_until(invitation: &Invitation) -> u64 {
+    invitation.lapses.saturating_add(WAITS_FOR)
+}
+
 /// Whether `fresh` still names the account `invitation` was made for, under the same
 /// issue time and the same token.
 fn still_named(fresh: &Table, invitation: &Invitation) -> bool {
@@ -138,15 +156,12 @@ fn still_named(fresh: &Table, invitation: &Invitation) -> bool {
 }
 
 /// Whether an account, already known to be unclaimed since the issue time, switched on,
-/// no administrator and the one the table names, may be removed: nobody was ever seen
-/// in it, and it has no password by the line's own way of saying so.
+/// no administrator and the one the table names, may be removed: nobody was ever seen in it,
+/// what signs it in is known, and the core knows the server it runs. Whether the server says
+/// it has a password tells nothing: one line says so of every account, and any does of an
+/// account no password opens.
 fn removable(account: &Account, claimed: Claimed) -> bool {
-    let passwordless = match claimed {
-        Claimed::HasPassword => account.has_password == Some(false),
-        Claimed::OwnWrites => true,
-        Claimed::Unknown => false,
-    };
-    passwordless && !account.seen
+    claimed != Claimed::Unknown && !account.seen && account.signed_in_by == By::Own
 }
 
 #[cfg(test)]

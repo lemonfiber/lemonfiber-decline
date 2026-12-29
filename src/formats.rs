@@ -4,6 +4,7 @@
 
 pub mod decline;
 
+pub(crate) mod lock;
 mod pins;
 mod shape;
 mod token;
