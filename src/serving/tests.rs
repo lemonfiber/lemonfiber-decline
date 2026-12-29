@@ -338,11 +338,22 @@ async fn a_refusal_over_the_limit_is_turned_away() {
     assert!(body.contains("Wait a minute, then try again."));
 }
 
+/// A link that is no invitation's page, one of an older service too, says in plain words that
+/// nothing is open there and whom to ask, and the same for each.
 #[tokio::test]
-async fn anything_else_is_not_found() {
-    let config = Config::new("other");
-    let (status, _, _) = asked(service(&config, "", Limit::standard()), "GET", "/").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+async fn every_other_address_says_that_no_invitation_is_open_there() {
+    let config = Config::new("other").with_invitation();
+    let service = service(&config, "", Limit::standard());
+    let mut answers = Vec::new();
+    for path in ["/", "/decline/token", "/decline/another", "/invitation/"] {
+        let (status, body, cached) = asked(service.clone(), "GET", path).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert!(body.contains("This invitation is no longer open"));
+        assert!(body.contains("ask whoever sent the invitation for a new one"));
+        answers.push((body, cached));
+    }
+    assert!(answers.iter().all(|answer| Some(answer) == answers.first()));
 }
 
 #[tokio::test]

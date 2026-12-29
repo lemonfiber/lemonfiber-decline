@@ -185,3 +185,23 @@ async fn an_account_held_when_the_clock_was_set_back_and_locked_again_is_held_an
     assert_eq!(stands(&locks), [Standing::Lifted]);
     assert_eq!(house.of(PROVIDER), json!(OWN));
 }
+
+/// The clock goes back and the account is locked before the next look, which meets the old
+/// lock again beside the new one, dated ahead of it.
+#[tokio::test]
+async fn a_lock_that_falls_before_the_first_look_after_the_clock_went_back_is_taken_over() {
+    let mut house = House::locked();
+    let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+    let (locks, _) = house.pass(FELL + HELD_FOR, locks).await;
+    let (locks, _) = house.pass(FELL + 5 * READ_AGAIN, locks).await;
+    assert!(locks.seen.entries.is_empty());
+    let now = FELL - READ_AGAIN;
+    house.set("IsDisabled", json!(true));
+    house.set("InvalidLoginAttemptCount", json!(6));
+    house.entries.push(entry(2, now - 5));
+
+    let (locks, _) = house.pass(now, locks).await;
+
+    assert_eq!(locks.unfinished().len(), 1);
+    assert_eq!(house.of(PROVIDER), json!(NOBODY));
+}

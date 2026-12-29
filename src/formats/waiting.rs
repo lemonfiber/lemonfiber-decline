@@ -30,7 +30,7 @@ pub(crate) struct Ended {
 pub(crate) enum Own {
     /// Not asked since the code ended.
     NotAsked,
-    /// Asked after a claim that was cut off, and it does not say so.
+    /// Asked after a claim that was cut off, and it is not, or this server never says.
     NotSaid,
     /// It is.
     Set,
@@ -53,8 +53,6 @@ pub(crate) struct Wait {
     /// When somebody was last in it before its code can have been used, in seconds since the
     /// Unix epoch, as the media server says it.
     pub(crate) last_in: Option<u64>,
-    /// Whether this service signed in to it itself since: nobody using the code.
-    pub(crate) ours: bool,
     /// Whether the password that opens it is one its person set.
     pub(crate) own: Own,
     /// The one-time code that ended, where one did.
@@ -172,11 +170,12 @@ impl Waiting {
         self
     }
 
-    /// These, with the account that waits under `token` signed in to by this service.
+    /// These, with the account that waits under `token` last signed in to at `last_in` by this
+    /// service itself: nobody using the code.
     #[must_use]
-    pub(crate) fn entered(mut self, token: &TokenHash) -> Self {
+    pub(crate) fn entered(mut self, token: &TokenHash, last_in: Option<u64>) -> Self {
         for wait in self.kept.iter_mut().filter(|one| &one.token == token) {
-            wait.ours = true;
+            wait.last_in = last_in;
         }
         self
     }

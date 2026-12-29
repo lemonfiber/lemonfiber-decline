@@ -246,7 +246,6 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             since: self.now,
             opened: false,
             last_in: account.last_in.filter(|at| *at <= invitation.issued),
-            ours: false,
             own: Own::NotAsked,
             ended: None,
         };
@@ -264,11 +263,14 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     ) -> Result<(), Short> {
         if wait.ended.is_some() {
             if begun && wait.own == Own::NotAsked {
-                if self.own_password(&wait, issued).await? {
+                let own = self.own_password(&wait, issued).await?;
+                if own == Some(true) {
                     return self.theirs(wait).await;
                 }
-                wait.own = Own::NotSaid;
-                self.noted(self.waiting.clone().with(wait.clone())).await?;
+                if own.is_some() || !self.server.logs_by_account() {
+                    wait.own = Own::NotSaid;
+                    self.noted(self.waiting.clone().with(wait.clone())).await?;
+                }
             }
             return self.shut(&wait).await;
         }
@@ -288,18 +290,13 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             wait.opened = true;
             self.noted(self.waiting.clone().with(wait.clone())).await?;
         }
-        if wait.ours {
-            wait.ours = false;
-            wait.last_in = account.last_in;
-            self.noted(self.waiting.clone().with(wait.clone())).await?;
-        }
         let used = account
             .last_in
             .filter(|at| code && Some(*at) != wait.last_in);
         if !code || (used.is_none() && !begun) || account.signed_in_by != By::Own {
             return Ok(());
         }
-        if self.own_password(&wait, issued).await? {
+        if self.own_password(&wait, issued).await? == Some(true) {
             wait.own = Own::Set;
             return self.noted(self.waiting.clone().with(wait)).await;
         }
@@ -330,11 +327,11 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     }
 
     /// Whether the person set a password of their own at the media server itself, so what opens
-    /// the account is no code any more.
-    async fn own_password(&self, wait: &Wait, issued: u64) -> Result<bool, Short> {
+    /// the account is no code any more; nothing where the server would not say.
+    async fn own_password(&self, wait: &Wait, issued: u64) -> Result<Option<bool>, Short> {
         match self.server.claimed_since(&wait.account, issued).await {
-            Ok(moved) => Ok(moved),
-            Err(not) => Short::of(not).map_or(Ok(false), Err),
+            Ok(moved) => Ok(Some(moved)),
+            Err(not) => Short::of(not).map_or(Ok(None), Err),
         }
     }
 

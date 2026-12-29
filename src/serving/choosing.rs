@@ -122,7 +122,9 @@ async fn taken(
     )
     .await;
     let at = now();
-    let _ = records.entered(&token).await;
+    if let Ok(Some(account)) = server.account_of(&invitation.account).await {
+        let _ = records.entered(&token, account.last_in).await;
+    }
     let _ = sought(service, &server, at).await;
     Ok(came)
 }

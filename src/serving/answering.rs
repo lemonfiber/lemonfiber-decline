@@ -189,6 +189,13 @@ impl IntoResponse for Said<'_> {
     }
 }
 
+/// The answer at an address nothing is served at: what whoever holds no open invitation is told,
+/// without reading the address.
+pub(super) async fn nothing() -> Response {
+    let closed = Said::Standing(Standing::NoLongerOpen);
+    answer(StatusCode::NOT_FOUND, &closed)
+}
+
 /// `response` with the headers that keep an address holding a secret from being stored, named
 /// to another site, framed or used to load anything, whatever was answered there.
 pub(super) async fn guarded(mut response: Response) -> Response {

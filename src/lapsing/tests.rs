@@ -469,7 +469,6 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
         since: 1_000,
         opened: true,
         last_in: None,
-        ours: false,
         own: Own::NotAsked,
         ended: Some(Ended {
             used: Some(1_500),

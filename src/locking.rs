@@ -162,9 +162,11 @@ pub(crate) async fn passed(
     entries.sort_by_key(|entry| (entry.at, entry.number));
     let unseen = entries.iter().enumerate();
     let unseen = unseen.filter(|(_, entry)| !locks.seen.holds(entry.number, entry.at));
-    let newest: HashMap<&str, usize> = unseen
-        .map(|(place, entry)| (entry.account.as_str(), place))
-        .collect();
+    let mut newest: HashMap<&str, (u64, usize)> = HashMap::new();
+    for (place, entry) in unseen {
+        let known = newest.entry(entry.account.as_str()).or_default();
+        *known = (*known).max((entry.number, place));
+    }
     for (place, entry) in entries.iter().enumerate() {
         if ended.is_err() {
             return (locks, ended);
@@ -172,7 +174,7 @@ pub(crate) async fn passed(
         if locks.seen.holds(entry.number, entry.at) {
             continue;
         }
-        if newest.get(entry.account.as_str()) == Some(&place) {
+        if newest.get(entry.account.as_str()) == Some(&(entry.number, place)) {
             (locks, ended) = met(now, locks, entry, server, keeping, &closed).await;
         } else {
             locks = locks.looked_at((entry.number, entry.at), None);

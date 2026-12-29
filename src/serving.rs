@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
-use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -83,6 +82,7 @@ const FORM_AT_MOST: usize = 4 * 1024;
 /// The routes the service answers: its health, the page, a chosen password and the refusal.
 ///
 /// Whoever opens the address something was sent to, which stays in the browser, sees the page.
+/// Every other address answers that no invitation is open there, whatever it says.
 pub(crate) fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/health", get(health))
@@ -95,7 +95,7 @@ pub(crate) fn routes(service: Arc<Service>) -> Router {
             &format!("{PAGE}/decline"),
             get(answering::shown).post(answering::declined),
         )
-        .fallback(|| async { StatusCode::NOT_FOUND })
+        .fallback(answering::nothing)
         .layer(axum::extract::DefaultBodyLimit::max(FORM_AT_MOST))
         .layer(axum::middleware::map_response(answering::guarded))
         .with_state(service)

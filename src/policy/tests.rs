@@ -24,7 +24,6 @@ fn wait(allowed: Option<i64>) -> Wait {
         since: 1_000,
         opened: true,
         last_in: None,
-        ours: false,
         own: Own::NotAsked,
         ended: None,
     }

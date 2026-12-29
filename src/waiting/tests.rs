@@ -718,7 +718,7 @@ async fn a_sign_in_of_the_services_own_uses_no_code() {
     let (waiting, _) = house.look(&books, Waiting::default()).await;
     house.last_in = Some(1_400);
 
-    let ours = waiting.entered(&TokenHash::of("secret"));
+    let ours = waiting.entered(&TokenHash::of("secret"), Some(1_400));
     let (waiting, _) = house.look(&books, ours).await;
     assert!(waiting.used.is_empty());
 
@@ -815,4 +815,21 @@ async fn a_code_used_while_the_clock_was_set_back_ends() {
 
     assert_eq!(waiting.used.len(), 1);
     assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+}
+
+/// The media server would not say for once, so it is asked again.
+#[tokio::test]
+async fn whether_a_cut_off_claim_took_is_asked_again_where_the_server_would_not_say() {
+    let mut house = House::code_used();
+    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+    let begun = Books::offering(true).begun();
+    house.moved = Err(Not::Given);
+    let (waiting, ended) = house.look(&begun, waiting).await;
+    assert_eq!(ended, Ok(()));
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+
+    house.moved = Ok(true);
+    let _ = house.look(&begun, waiting).await;
+
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
 }
