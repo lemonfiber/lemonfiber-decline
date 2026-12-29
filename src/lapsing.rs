@@ -59,6 +59,35 @@ impl Taken<'_> {
     fn up(&self, invitation: &Invitation) -> bool {
         self.claims.of(&invitation.token).is_some() || self.waiting.was_used(&invitation.token)
     }
+
+    /// `lapses` with every invitation in `table` whose window had closed by `now` and that was
+    /// taken up in time recorded as left to its person.
+    fn left(&self, now: u64, table: &Table, lapses: Lapses) -> Lapses {
+        let left: Vec<Lapse> = table
+            .invitations
+            .iter()
+            .filter(|invitation| {
+                !invitation.open_at(now)
+                    && self.refusals.of(&invitation.token).is_none()
+                    && lapses.of(&invitation.token).is_none()
+                    && self.up(invitation)
+            })
+            .map(|invitation| ended(invitation, now, Outcome::Left(Left::Claimed)))
+            .collect();
+        left.into_iter().fold(lapses, Lapses::with)
+    }
+}
+
+/// What `invitation` came to at `now`.
+fn ended(invitation: &Invitation, now: u64, outcome: Outcome) -> Lapse {
+    Lapse {
+        token: invitation.token.clone(),
+        account: invitation.account.clone(),
+        name: invitation.name.clone(),
+        issued: invitation.issued,
+        at: now,
+        outcome,
+    }
 }
 
 /// Take back every invitation in `table` whose window had closed by `now`, as far as
@@ -80,6 +109,7 @@ where
     Reread: Fn() -> Read,
     Read: Future<Output = Option<Table>>,
 {
+    lapses = taken.left(now, table, lapses);
     for invitation in &table.invitations {
         if invitation.open_at(now)
             || taken.refusals.of(&invitation.token).is_some()
@@ -87,20 +117,8 @@ where
         {
             continue;
         }
-        let outcome = if taken.up(invitation) {
-            Some(Outcome::Left(Left::Claimed))
-        } else {
-            taken_back(now, invitation, server, &reread, taking).await
-        };
-        if let Some(outcome) = outcome {
-            lapses = lapses.with(Lapse {
-                token: invitation.token.clone(),
-                account: invitation.account.clone(),
-                name: invitation.name.clone(),
-                issued: invitation.issued,
-                at: now,
-                outcome,
-            });
+        if let Some(outcome) = taken_back(now, invitation, server, &reread, taking).await {
+            lapses = lapses.with(ended(invitation, now, outcome));
         }
     }
     lapses

@@ -298,7 +298,8 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
 
     /// The account of `wait` as it was before its invitation: how many wrong passwords it
     /// allows, and what signs it in where its person `claimed` it. It waits no more once the
-    /// server took that, or holds no such account.
+    /// server took that, or holds no such account. One made an administrator meanwhile is not
+    /// written, and waits until it is none.
     ///
     /// Where a code ended and nobody chose a password, the account stays as it is: no password
     /// opens it, and wrong ones that were counted would end the session that goes on.
@@ -308,10 +309,14 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             Err(Not::Given) => return Ok(()),
             Err(not) => return Err(Short::of(not).unwrap_or(Short::Silent)),
         };
-        let same = |account: &Account| {
-            account.id.as_deref().map(normalised) == Some(normalised(&wait.account))
+        let writable = |account: &Account| {
+            !account.administrator
+                && account.id.as_deref().map(normalised) == Some(normalised(&wait.account))
         };
-        if let Some(account) = read.filter(same) {
+        if let Some(account) = read {
+            if !writable(&account) {
+                return Ok(());
+            }
             let shut = wait.ended.is_some() && !claimed;
             let limited = self
                 .dialect

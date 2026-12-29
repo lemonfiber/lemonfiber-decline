@@ -928,6 +928,10 @@ async fn a_move_to_another_media_server_and_back_finds_what_was_set_aside() {
     assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
     assert_eq!(ana.config.read(File::Waiting), "of the other server");
 
+    let _ = std::fs::remove_file(ana.config.0.join(File::Server.name()));
+    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
+    assert_eq!(ana.config.read(File::Waiting), "of the other server");
+
     assert!(holding.hold("the-key", &pins, at(&home)).await.is_ok());
     assert_eq!(ana.config.read(File::Waiting), kept);
 }
@@ -971,4 +975,107 @@ async fn an_account_that_is_off_takes_no_password_through_its_link() {
         assert_eq!(ana.policy("IsDisabled"), json!(true));
         assert_eq!(ana.password(), INTERIM);
     }
+}
+
+/// Where which media server was acted on cannot be read, its key goes all the same.
+#[tokio::test]
+async fn a_move_from_a_server_that_cannot_be_read_takes_its_key_away() {
+    let ana = Invited::new("moved-unread");
+    ana.config.write(File::Server, "no server");
+    ana.config.write(File::Waiting, "kept");
+    let elsewhere = ActedOn {
+        native: "jellyfin".to_owned(),
+        address: NOWHERE.to_owned(),
+    };
+    let blocked = format!("{}.writing", File::Pins.name());
+    let _ = std::fs::create_dir(ana.config.0.join(blocked));
+
+    let pins = ["ab".repeat(32)];
+    let moved = ana.contract().hold("another", &pins, Some(elsewhere)).await;
+
+    assert!(moved.is_err());
+    assert_eq!(ana.config.read(File::Key), "");
+    assert_eq!(ana.config.read(File::Waiting), "kept");
+}
+
+/// Where the record of refusals can be neither read nor set aside, a decline that was cut off
+/// stays noted and nothing is written over.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_decline_that_cannot_be_recorded_stays_noted() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ana = Invited::new("decline-stuck");
+    let noted = declining(&ana).written();
+    ana.config.write(File::Waiting, &noted);
+    ana.config.write(File::Refusals, "not a record");
+    let mode =
+        |mode| std::fs::set_permissions(&ana.config.0, std::fs::Permissions::from_mode(mode));
+    let _ = mode(0o555);
+
+    let looked = looked(&ana.service, now()).await;
+    let _ = mode(0o755);
+
+    assert_eq!(looked, Err(Short::Unkept));
+    assert_eq!(ana.config.read(File::Refusals), "not a record");
+    assert_eq!(ana.config.read(File::Waiting), noted);
+}
+
+/// Without the record of waiting accounts it is not known which code ended, so nothing is
+/// declined on a guess.
+#[tokio::test]
+async fn nothing_is_declined_while_the_record_of_waiting_accounts_cannot_be_read() {
+    let ana = Invited::new("decline-unread");
+    ana.config.write(File::Waiting, "not a record");
+
+    let path = format!("/invitation/{SECRET}/decline");
+    let (_, said, _) = ana.sends(&path, "x=1", false).await;
+
+    assert!(said.contains("not answering right now"));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+}
+
+/// A record of locks that cannot be read is not written over because the media server is
+/// silent.
+#[tokio::test]
+async fn a_silent_look_leaves_an_unreadable_record_of_locks_as_it_is() {
+    let ana = Invited::new("locks-unread");
+    ana.config.write(File::Locks, "not a record");
+    ana.config.write(File::Waiting, &declining(&ana).written());
+    with(&ana.house, |house| house.silent_after = 0);
+
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Silent));
+
+    assert_eq!(ana.config.read(File::Locks), "not a record");
+}
+
+/// A move away that was cut off before the other server was recorded, and then not made.
+#[tokio::test]
+async fn a_move_that_was_cut_off_and_not_made_loses_nothing() {
+    let ana = Invited::new("moved-half");
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    let kept = ana.config.read(File::Waiting);
+    let home = ana.service.settings.jellyfin.to_string();
+    let pins = vec!["ab".repeat(32)];
+    let at = |address: &str| {
+        Some(ActedOn {
+            native: "jellyfin".to_owned(),
+            address: address.to_owned(),
+        })
+    };
+    let blocked = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Server.name()));
+    let _ = std::fs::create_dir(&blocked);
+    let cut = ana.contract().hold("another", &pins, at(NOWHERE)).await;
+    assert!(cut.is_err());
+    assert_eq!(ana.config.read(File::Key), "");
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unhanded));
+    let _ = std::fs::remove_dir(&blocked);
+
+    let back = ana.contract().hold("the-key", &pins, at(&home)).await;
+
+    assert!(back.is_ok());
+    assert_eq!(ana.config.read(File::Waiting), kept);
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
+use axum::serve::Listener;
 use axum::{Extension, Router};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -49,7 +50,7 @@ const HELD_AT_MOST: usize = 16 * 1024;
 
 /// Answer callers on `listener` with `app`, each held to `bounds`, until `stopped` resolves.
 pub(super) async fn answering(
-    listener: TcpListener,
+    mut listener: TcpListener,
     app: Router,
     bounds: Bounds,
     stopped: impl Future<Output = ()>,
@@ -60,15 +61,11 @@ pub(super) async fn answering(
     loop {
         let next = async {
             let slot = slots.clone().acquire_owned().await;
-            (slot, listener.accept().await)
+            (slot, Listener::accept(&mut listener).await)
         };
-        let next = tokio::select! {
+        let (slot, (stream, from)) = tokio::select! {
             () = &mut stopped => break,
             next = next => next,
-        };
-        let (Ok(slot), Ok((stream, from))) = next else {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            continue;
         };
         let from: ConnectInfo<SocketAddr> = ConnectInfo(from);
         let answers = TowerToHyperService::new(app.clone().layer(Extension(from)));

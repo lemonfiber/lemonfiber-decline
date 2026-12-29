@@ -3,7 +3,7 @@ schema_version = 1
 [plugin]
 id          = "decline"
 name        = "Decline service"
-version     = "0.19.2"
+version     = "0.20.0"
 description = "Lets somebody you invited choose their own password, or turn the invitation down"
 without_it  = "Nobody can be invited: an invitation needs the page this service serves"
 upstream    = "https://github.com/lemonfiber/lemonfiber-decline"

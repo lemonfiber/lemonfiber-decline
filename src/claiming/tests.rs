@@ -19,6 +19,7 @@ enum Change {
     MadeUnanswered,
     Refused,
     RefusedThenGone,
+    Garbled,
 }
 
 /// A media server holding one account, and a record of claims, both writing down in one list
@@ -157,6 +158,7 @@ impl Person for House {
         match self.change {
             Change::Made | Change::MadeUnanswered => put(&self.password, chosen.to_owned()),
             Change::RefusedThenGone => put(&self.gone, true),
+            Change::Garbled => put(&self.password, "neither of the two".to_owned()),
             Change::Refused => {}
         }
         if self.change == Change::Made {
@@ -340,6 +342,12 @@ async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
         (Change::MadeUnanswered, Chosen::Claimed, Some(true), CHOSEN),
         (Change::Refused, Chosen::Unchanged, None, INTERIM),
         (Change::RefusedThenGone, Chosen::Used, Some(false), INTERIM),
+        (
+            Change::Garbled,
+            Chosen::Used,
+            Some(false),
+            "neither of the two",
+        ),
     ] {
         let house = House {
             change,

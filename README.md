@@ -36,18 +36,23 @@ changes nothing.
 - Whoever opens an address that is not, or no longer, an open invitation gets one
   and the same answer, which says nothing about who lives there.
 
-One network address may send something five times a minute.
+For one invitation something may be sent five times a minute. What is sent for no
+invitation counts against the network address it came from, so nobody uses up
+somebody else's.
 
-**On its own, every ten seconds,** it looks whether somebody signed in with a
-one-time code. If so, the code stops working, and the television it was typed on
-stays signed in. It also lets an account in again fifteen minutes after Jellyfin
-locked it for wrong passwords. While an invitation is open, wrong passwords lock
-nothing, so nobody can keep the invited person out.
+**On its own, every ten seconds,** it does three things:
 
-**Once a minute** it takes back every invitation whose window has closed: it
-removes an account nobody was ever seen in, and switches off one that was offered
-again and not taken up. An account somebody chose a password for, or opened with
-its one-time code, is left as it is.
+- It looks whether somebody signed in with a one-time code. If so, the code stops
+  working, and the television it was typed on stays signed in. While an invitation
+  is open, wrong passwords lock nothing, so nobody can keep the invited person out.
+- It takes back every invitation whose window has closed: it removes an account
+  nobody was ever seen in, and switches off one that was offered again and not
+  taken up. An account somebody chose a password for, or opened with its one-time
+  code, is left as it is.
+- It lets an account in again fifteen minutes after Jellyfin locked it for wrong
+  passwords.
+
+It takes nothing back while the media server does not answer.
 
 It never switches off or removes an administrator's account.
 
@@ -57,7 +62,7 @@ It never switches off or removes an administrator's account.
 | --- | --- |
 | Listens on | Port 8080 inside its container for the page, which the stack publishes to the household, and port 8081 for lemonfiber's `invite.decline` contract, published on loopback alone |
 | What lemonfiber hands it, in `/config` | The invitations (`invitations.json`), which media server it acts on (`server.json`), the key for it (`jellyfin.key`), the SHA-256 of each certificate its internal TLS port may present (`media-server.pins`), and the key lemonfiber asks the contract with (`lemonfiber.key`) |
-| What it records there | `claims.json`, who chose a password; `refusals.json`, who declined; `lapses.json`, what was taken back; `waiting.json`, the accounts whose invitation is open and the codes used; `locks.json`, the accounts locked for wrong passwords. All owner-only, and none holds a password, a code or a link |
+| What it records there | `claims.json`, who chose a password; `refusals.json`, who declined; `lapses.json`, what was taken back; `waiting.json`, the accounts whose invitation is open, the codes used and the declines not finished yet; `locks.json`, the accounts locked for wrong passwords. All owner-only, and none holds a password, a code or a link |
 | Settings | `LEMONFIBER_DECLINE_CONFIG` moves the configuration directory; `LEMONFIBER_DECLINE_JELLYFIN` names the media server's internal TLS port until lemonfiber hands one over (default `https://jellyfin:8920`), and the service refuses to start where it names anything but an HTTPS address. The key goes only over TLS to a certificate whose SHA-256 is pinned, and nowhere while none is |
 | Health check | `decline health`, which asks the running service over loopback |
 | Container | Distroless base, non-root user, read-only root filesystem, no kernel capabilities |

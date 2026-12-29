@@ -5,8 +5,8 @@
 //! own password, or declines: on a refusal it disables the account made for them and records
 //! that for the core. Every ten seconds it looks whether a one-time code was used, which it then
 //! ends, takes back every invitation whose window has closed, and lets an account in again a
-//! quarter of an hour after the media server locked it for wrong passwords. It speaks `invite.decline` to the core on a
-//! port of its own.
+//! quarter of an hour after the media server locked it for wrong passwords. It speaks
+//! `invite.decline` to the core on a port of its own.
 
 mod claiming;
 mod declining;

@@ -648,3 +648,22 @@ async fn an_account_shut_under_an_earlier_invitation_is_opened_for_the_next() {
         Some((Some(5), true))
     );
 }
+
+/// This service writes no administrator's account but to lift a lock, so one made an
+/// administrator while its invitation was open keeps what it has until it is none.
+#[tokio::test]
+async fn an_account_made_an_administrator_meanwhile_is_not_written() {
+    let mut house = House::invited();
+    let books = Books::offering(false);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    house.administrator = true;
+
+    let (waiting, _) = house.look(&books.claimed(), waiting).await;
+    assert_eq!(house.field(ALLOWED), Some(json!(-1)));
+    assert_eq!(waiting.kept.len(), 1);
+
+    house.administrator = false;
+    let (waiting, _) = house.look(&Books::offering(false).claimed(), waiting).await;
+    assert_eq!(house.field(ALLOWED), Some(json!(5)));
+    assert!(waiting.kept.is_empty());
+}
