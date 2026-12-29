@@ -20,6 +20,7 @@ use super::locking::OWN;
 use super::{now, passed, served, service, Config, Service, NOWHERE};
 use crate::formats::claim::Claims;
 use crate::formats::decline::{File, Invitation, Refusals, Table, TokenHash, LEAST};
+use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::{Declining, Waiting};
 use crate::holding::Holding;
@@ -55,6 +56,10 @@ enum Odd {
     SetsAnother,
     /// Its log holds nothing from before the invitation.
     Forgets,
+    /// It refuses to let the account be read.
+    Refuses,
+    /// It answers for another account than the one asked for.
+    Another,
 }
 
 type House = Arc<Mutex<Kept>>;
@@ -94,7 +99,12 @@ const SILENT: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 fn user(house: &House) -> Value {
     with(house, |house| {
         let last = house.signed_in.map(crate::media::iso);
-        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastActivityDate": last})
+        let id = if house.odd == Odd::Another {
+            "another"
+        } else {
+            "known"
+        };
+        json!({"Id": id, "Name": "ana", "Policy": house.policy, "LastActivityDate": last})
     })
 }
 
@@ -104,6 +114,9 @@ async fn read(State(house): State<House>) -> (StatusCode, Json<Value>) {
     }
     if with(&house, |house| house.odd == Odd::Gone) {
         return (StatusCode::NOT_FOUND, Json(Value::Null));
+    }
+    if with(&house, |house| house.odd == Odd::Refuses) {
+        return (StatusCode::FORBIDDEN, Json(Value::Null));
     }
     (StatusCode::OK, Json(user(&house)))
 }
@@ -904,39 +917,41 @@ async fn a_code_used_just_before_the_window_closed_is_looked_at_before_anything_
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
 }
 
-/// What was set aside of one media server's accounts is kept while another is acted on, and
-/// the key of the one never goes to the other.
+/// What was set aside of one media server's accounts is kept while another is acted on, also
+/// under the same address, and the key of the one never goes to the other.
 #[tokio::test]
-async fn a_move_to_another_media_server_and_back_finds_what_was_set_aside() {
+async fn a_move_to_another_media_server_and_back_loses_nothing() {
     let ana = Invited::new("moved");
     assert_eq!(looked(&ana.service, now()).await, Ok(()));
     let kept = ana.config.read(File::Waiting);
     assert!(kept.contains("known"));
-    let home = ana.service.settings.jellyfin.to_string();
+    with(&ana.house, |house| house.odd = Odd::Gone);
+    let claims = ana.config.read(File::Claims);
+    ana.config
+        .write(File::Table, &Table::of(LEAST, Vec::new()).written());
+
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(ana.config.read(File::Waiting), kept);
+    assert_eq!(ana.config.read(File::Claims), claims);
     let pins = vec!["ab".repeat(32)];
-    let at = |address: &str| {
-        Some(ActedOn {
-            native: "jellyfin".to_owned(),
-            address: address.to_owned(),
-        })
+    let blocked = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Server.name()));
+    let _ = std::fs::create_dir(&blocked);
+    let elsewhere = ActedOn {
+        native: "jellyfin".to_owned(),
+        address: NOWHERE.to_owned(),
     };
-    let holding = ana.contract();
-
-    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
-    assert_eq!(ana.config.read(File::Waiting), "");
-    ana.config.write(File::Waiting, "of the other server");
-    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
-    assert_eq!(ana.config.read(File::Waiting), "of the other server");
-
-    let _ = std::fs::remove_file(ana.config.0.join(File::Server.name()));
-    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
-    assert_eq!(ana.config.read(File::Waiting), "of the other server");
-
-    assert!(holding.hold("the-key", &pins, at(&home)).await.is_ok());
+    let cut = ana.contract().hold("another", &pins, Some(elsewhere)).await;
+    assert!(cut.is_err());
+    assert_eq!(ana.config.read(File::Key), "");
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unhanded));
     assert_eq!(ana.config.read(File::Waiting), kept);
 }
 
-/// A move that cannot put the records of one server by takes no other server.
+/// A move that cannot take the key of the server before away takes no other server.
 #[tokio::test]
 async fn a_move_whose_key_cannot_be_taken_away_is_refused() {
     let ana = Invited::new("unmoved");
@@ -1049,33 +1064,132 @@ async fn a_silent_look_leaves_an_unreadable_record_of_locks_as_it_is() {
     assert_eq!(ana.config.read(File::Locks), "not a record");
 }
 
-/// A move away that was cut off before the other server was recorded, and then not made.
+/// A decline cut off on an account the media server refuses holds up nobody else, and one
+/// whose invitation the core offers no more is dropped.
 #[tokio::test]
-async fn a_move_that_was_cut_off_and_not_made_loses_nothing() {
-    let ana = Invited::new("moved-half");
+async fn an_unfinished_decline_holds_up_nobody_and_outlives_no_reissue() {
+    let ana = Invited::new("decline-refused");
+    for odd in [Odd::Refuses, Odd::Another] {
+        with(&ana.house, |house| house.odd = odd);
+        ana.config.write(File::Waiting, &declining(&ana).written());
+
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+        let waiting = Waiting::read(&ana.config.read(File::Waiting));
+        assert!(waiting.is_ok_and(|waiting| waiting.declining.len() == 1));
+        assert_eq!(ana.policy("IsDisabled"), json!(false));
+    }
+
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    ana.config
+        .write(File::Table, &Table::of(LEAST, Vec::new()).written());
     assert_eq!(looked(&ana.service, now()).await, Ok(()));
-    let kept = ana.config.read(File::Waiting);
-    let home = ana.service.settings.jellyfin.to_string();
-    let pins = vec!["ab".repeat(32)];
-    let at = |address: &str| {
-        Some(ActedOn {
-            native: "jellyfin".to_owned(),
-            address: address.to_owned(),
-        })
-    };
+
+    let waiting = Waiting::read(&ana.config.read(File::Waiting));
+    assert!(waiting.is_ok_and(|waiting| waiting.declining.is_empty()));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+}
+
+/// Where the use of a code cannot be recorded, nothing is taken back on the guess that nobody
+/// came.
+#[tokio::test]
+async fn nothing_is_taken_back_while_the_use_of_a_code_cannot_be_recorded() {
+    let ana = Invited::by("unnoted-use", true);
+    let closes = ana.issued + 7_200;
+    with(&ana.house, |house| house.signed_in = Some(closes - 5));
     let blocked = ana
         .config
         .0
-        .join(format!("{}.writing", File::Server.name()));
+        .join(format!("{}.writing", File::Waiting.name()));
     let _ = std::fs::create_dir(&blocked);
-    let cut = ana.contract().hold("another", &pins, at(NOWHERE)).await;
-    assert!(cut.is_err());
-    assert_eq!(ana.config.read(File::Key), "");
-    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unhanded));
+
+    assert_eq!(looked(&ana.service, closes + 5).await, Err(Short::Unkept));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+
     let _ = std::fs::remove_dir(&blocked);
+    assert_eq!(looked(&ana.service, closes + 15).await, Ok(()));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+}
 
-    let back = ana.contract().hold("the-key", &pins, at(&home)).await;
+/// A body that was announced and never comes.
+struct Never;
 
-    assert!(back.is_ok());
-    assert_eq!(ana.config.read(File::Waiting), kept);
+impl axum::body::HttpBody for Never {
+    type Data = axum::body::Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        std::task::Poll::Pending
+    }
+}
+
+/// Somebody who never sends the form gives their place back after ten seconds, and nothing
+/// changed.
+#[tokio::test(start_paused = true)]
+async fn a_form_that_never_comes_is_not_waited_for() {
+    let ana = Invited::new("no-form");
+    let request = axum::http::Request::post(format!("/invitation/{SECRET}/password"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .extension(ConnectInfo(SocketAddr::from(([192, 168, 1, 20], 4_000))))
+        .body(axum::body::Body::new(Never));
+    let Ok(request) = request else {
+        return;
+    };
+
+    let answered = routes(ana.service.clone()).oneshot(request).await;
+
+    assert_eq!(
+        answered.ok().map(|answer| answer.status()),
+        Some(StatusCode::REQUEST_TIMEOUT)
+    );
+    assert!(ana.asked().is_empty());
+}
+
+/// A hold for wrong passwords that is over does not bring back a code that ended meanwhile.
+#[tokio::test]
+async fn a_hold_that_is_lifted_leaves_an_ended_code_ended() {
+    let ana = Invited::with_a_code_used("held-code", now()).await;
+    let lock = Lock {
+        account: "known".to_owned(),
+        name: None,
+        administrator: false,
+        at: ana.issued,
+        until: ana.issued,
+        standing: Standing::Held(SetAside {
+            provider: OWN.to_owned(),
+            allowed: 5,
+        }),
+        refused_since: None,
+    };
+    let locks = Locks::default().looked_at(1, Some(lock));
+    ana.config.write(File::Locks, &locks.written());
+
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    let locks = Locks::read(&ana.config.read(File::Locks)).unwrap_or_default();
+    assert!(locks.unfinished().is_empty());
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(-1));
+}
+
+/// The core hands its key over again at every start. Where it names the server acted on
+/// already, nothing is taken away first.
+#[tokio::test]
+async fn a_hold_that_names_the_same_server_keeps_the_key_until_it_is_replaced() {
+    let ana = Invited::new("same-server");
+    let blocked = ana.config.0.join(format!("{}.writing", File::Pins.name()));
+    let _ = std::fs::create_dir(&blocked);
+    let same = ActedOn {
+        native: "jellyfin".to_owned(),
+        address: ana.service.settings.jellyfin.to_string(),
+    };
+
+    let pins = ["ab".repeat(32)];
+    let held = ana.contract().hold("another", &pins, Some(same)).await;
+
+    assert!(held.is_err());
+    assert_eq!(ana.config.read(File::Key), "the-key\n");
 }

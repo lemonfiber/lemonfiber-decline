@@ -41,6 +41,7 @@ async fn served(bounds: Bounds) -> Option<(SocketAddr, oneshot::Sender<()>, Join
 fn tight() -> Bounds {
     Bounds {
         callers: 1,
+        from_one: 1,
         asking: Duration::from_millis(200),
         answered: Duration::from_millis(600),
         leaving: Duration::from_millis(100),
@@ -103,4 +104,27 @@ async fn a_stop_waits_for_nobody_longer_than_it_may() {
 
     assert!(ended.is_ok_and(|ended| ended.is_ok()));
     asking.abort();
+}
+
+/// One device that keeps many places leaves the others theirs, and gets its own back.
+#[tokio::test]
+async fn one_address_keeps_no_more_places_than_it_may() {
+    let bounds = Bounds {
+        callers: 3,
+        from_one: 2,
+        ..tight()
+    };
+    let Some((at, _stop, _)) = served(bounds).await else {
+        return;
+    };
+    let first = TcpStream::connect(at).await;
+    let second = TcpStream::connect(at).await;
+    assert!(first.is_ok() && second.is_ok());
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert_eq!(heard(at, ASKED).await, "");
+    drop((first, second));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(heard(at, ASKED).await.starts_with("HTTP/1.1 200"));
 }

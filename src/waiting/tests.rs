@@ -7,7 +7,7 @@ use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::{
     Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, LEAST,
 };
-use crate::formats::lock::Locks;
+use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Waiting;
 use crate::formats::TokenHash;
@@ -96,14 +96,33 @@ impl House {
         waiting: Waiting,
         dialect: Dialect,
     ) -> (Waiting, Result<(), Short>) {
+        self.look_when((NOW, dialect), books, waiting).await
+    }
+
+    async fn look_later(
+        &self,
+        after: u64,
+        books: &Books,
+        waiting: Waiting,
+    ) -> (Waiting, Result<(), Short>) {
+        self.look_when((NOW + after, Dialect::Jellyfin), books, waiting)
+            .await
+    }
+
+    async fn look_when(
+        &self,
+        (now, dialect): (u64, Dialect),
+        books: &Books,
+        waiting: Waiting,
+    ) -> (Waiting, Result<(), Short>) {
         let known = Known {
             table: &books.table,
             refusals: &books.refusals,
-            lapses: &books.lapses,
+            lapses: (!books.lapses_unread).then_some(&books.lapses),
             claims: &books.claims,
             locks: &books.locks,
         };
-        passed(NOW, &known, waiting, (self, dialect), self).await
+        passed(now, &known, waiting, (self, dialect), self).await
     }
 }
 
@@ -193,6 +212,7 @@ struct Books {
     table: Table,
     refusals: Refusals,
     lapses: Lapses,
+    lapses_unread: bool,
     claims: Claims,
     locks: Locks,
 }
@@ -531,16 +551,104 @@ async fn a_server_that_refuses_one_account_is_asked_again_and_one_that_is_silent
 }
 
 #[tokio::test]
-async fn an_account_that_is_gone_waits_no_more() {
+async fn an_account_the_server_does_not_know_waits_on_unless_it_was_removed_or_long_ago() {
+    let removed = Books::offering(false).lapsed(Outcome::Removed);
+    for (books, since, waits) in [
+        (Books::offering(false).claimed(), NOW, 1),
+        (removed, NOW, 0),
+        (Books::offering(false).claimed(), 0, 0),
+    ] {
+        let house = House::invited();
+        let (mut waiting, _) = house
+            .look(&Books::offering(false), Waiting::default())
+            .await;
+        put(&house.policy, None);
+        let age = if since == NOW { 0 } else { 31 * 24 * 60 * 60 };
+
+        for wait in &mut waiting.kept {
+            wait.since = NOW;
+        }
+        let (waiting, ended) = house.look_later(age, &books, waiting).await;
+
+        assert_eq!((ended, waiting.kept.len()), (Ok(()), waits));
+    }
+}
+
+/// Which invitations were already taken back is not known, so an account one of them left to
+/// its person is not opened to any number of wrong passwords again.
+#[tokio::test]
+async fn nothing_past_its_window_begins_to_wait_while_the_lapses_cannot_be_read() {
     let house = House::invited();
-    let (waiting, _) = house
-        .look(&Books::offering(false), Waiting::default())
-        .await;
-    put(&house.policy, None);
+    let mut books = Books::offering(true);
+    books.lapses_unread = true;
+    for invitation in &mut books.table.invitations {
+        invitation.lapses = NOW - 1;
+    }
 
-    let (waiting, ended) = house.look(&Books::offering(false).claimed(), waiting).await;
+    let (waiting, ended) = house.look(&books, Waiting::default()).await;
+    assert_eq!((ended, waiting.kept.len()), (Ok(()), 0));
+    assert!(house.happened().is_empty());
 
-    assert_eq!(ended, Ok(()));
+    books.lapses_unread = false;
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    assert_eq!(waiting.kept.len(), 1);
+}
+
+/// A hold for wrong passwords kept the account from waiting, and the claim that lifted it was
+/// cut off: the code it may have left in place ends all the same.
+#[tokio::test]
+async fn a_code_ends_where_a_claim_was_cut_off_that_had_lifted_a_hold() {
+    let house = House::invited();
+    let mut books = Books::offering(true).begun();
+    books.locks = books.locks.looked_at(
+        1,
+        Some(Lock {
+            account: "known".to_owned(),
+            name: None,
+            administrator: false,
+            at: NOW,
+            until: NOW + 900,
+            standing: Standing::Held(SetAside {
+                provider: OWN.to_owned(),
+                allowed: 5,
+            }),
+            refused_since: None,
+        }),
+    );
+
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+    assert!(waiting.ended("known").is_some());
+}
+
+/// The password somebody chose took and the answer was lost. The code that had ended before is
+/// no reason to keep them out.
+#[tokio::test]
+async fn a_claim_cut_off_that_did_take_gives_the_account_back() {
+    let mut house = House::code_used();
+    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+    house.moved = Ok(true);
+    let begun = Books::offering(true).begun();
+
+    put(&house.writing, Err(Not::Given));
+    let (waiting, _) = house.look(&begun, waiting).await;
+    assert!(waiting.ended("known").is_some());
+    put(&house.writing, Ok(()));
+
+    let (given_back, _) = house.look(&begun, waiting.clone()).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+    let (waiting, _) = house.look(&begun, waiting).await;
+    assert_eq!(waiting, given_back);
+    let _ = house.happened();
+    let (waiting, _) = house.look(&begun, waiting).await;
+    assert_eq!(house.happened(), Vec::<String>::new());
+
+    let lapsed = begun.lapsed(Outcome::Left(Left::Claimed));
+    let (waiting, _) = house.look(&lapsed, waiting).await;
+    assert_eq!(house.field(ALLOWED), Some(json!(5)));
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
     assert!(waiting.kept.is_empty());
 }
 

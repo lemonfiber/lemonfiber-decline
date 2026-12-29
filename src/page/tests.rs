@@ -147,7 +147,8 @@ fn an_invitation_that_is_not_open_says_the_approved_words_and_offers_nothing() {
             Standing::Accepted,
             "This invitation was used already",
             "If that was you, sign in with the password you chose, at the address in your \
-             invitation. If it wasn't you, tell whoever sent it.",
+             invitation. If that doesn't work, or it wasn't you, ask whoever sent it for a new \
+             one.",
         ),
         (
             Standing::Declined,

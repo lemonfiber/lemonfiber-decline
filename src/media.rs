@@ -196,14 +196,20 @@ impl MediaServer {
 
     /// Every entry of the kind `kind` in what of the server's log is `asked` for: it gives a
     /// hundred entries at a time where no number is named, and says nothing of the rest. Not
-    /// every line of server heeds a kind it is asked for, so the others are let go page by page.
-    async fn logged(&self, kind: &str, asked: &[(&str, &str)]) -> Result<Vec<Value>, Not> {
+    /// every line of server heeds a kind it is asked for, so the others are let go page by page,
+    /// and of each entry only what `kept` makes of it stays.
+    async fn logged<T>(
+        &self,
+        kind: &str,
+        asked: &[(&str, &str)],
+        kept: impl Fn(&Value) -> T + Send,
+    ) -> Result<Vec<T>, Not> {
         let (mut read, mut entries) = (0, Vec::new());
         for _ in 0..PAGES {
             let (items, total) = self.page(asked, read, PAGE).await?;
             let none = items.is_empty();
             read += items.len();
-            entries.extend(items.into_iter().filter(|entry| is(entry, kind)));
+            entries.extend(items.iter().filter(|entry| is(entry, kind)).map(&kept));
             if read >= total {
                 return Ok(entries);
             }
@@ -283,11 +289,17 @@ impl Server for MediaServer {
         let from = iso(since);
         if self.logs_by_account() {
             let asked = [("hasUserId", "true"), ("minDate", from.as_str())];
-            if claimed(&self.logged(PASSWORD_MOVED, &asked).await?, id, since) {
+            if claimed(
+                &self.logged(PASSWORD_MOVED, &asked, Value::clone).await?,
+                id,
+                since,
+            ) {
                 return Ok(true);
             }
         } else if somebodys_moved(
-            &self.logged(SOMEBODYS_MOVED, &[("minDate", &from)]).await?,
+            &self
+                .logged(SOMEBODYS_MOVED, &[("minDate", &from)], Value::clone)
+                .await?,
             since,
         ) {
             return Err(Not::Given);
@@ -369,7 +381,7 @@ impl Locking for MediaServer {
     async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
         let from = iso(since);
         let asked = [("type", LOCKED_OUT), ("minDate", from.as_str())];
-        Ok(locked(&self.logged(LOCKED_OUT, &asked).await?))
+        self.logged(LOCKED_OUT, &asked, locked).await
     }
 
     async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
@@ -474,25 +486,18 @@ fn dated(entry: &Value) -> Option<u64> {
     seconds(entry.get("Date").and_then(Value::as_str)?)
 }
 
-/// Every one of `entries` of an account the server locked. One that cannot be read whole
-/// stands as the server's number for it, where that can be read: a lock is never passed over
-/// unsaid.
-fn locked(entries: &[Value]) -> Vec<Result<Entry, Option<u64>>> {
-    entries
-        .iter()
-        .filter(|entry| entry.get("Type").and_then(Value::as_str) == Some(LOCKED_OUT))
-        .map(|entry| {
-            let number = entry.get("Id").and_then(Value::as_u64);
-            let whole = || {
-                Some(Entry {
-                    number: number?,
-                    account: normalised(entry.get("UserId").and_then(Value::as_str)?),
-                    at: dated(entry)?,
-                })
-            };
-            whole().ok_or(number)
+/// The lock `entry` of the server's log tells of, or its number, where that can be read, where
+/// the rest cannot.
+fn locked(entry: &Value) -> Result<Entry, Option<u64>> {
+    let number = entry.get("Id").and_then(Value::as_u64);
+    let whole = || {
+        Some(Entry {
+            number: number?,
+            account: normalised(entry.get("UserId").and_then(Value::as_str)?),
+            at: dated(entry)?,
         })
-        .collect()
+    };
+    whole().ok_or(number)
 }
 
 /// An account identifier without the hyphens one form of it carries.

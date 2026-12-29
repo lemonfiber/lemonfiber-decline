@@ -13,7 +13,10 @@ mod listing;
 mod log;
 mod person;
 
-use super::{account, claimed, disabled, iso, locked, seconds, By, MediaServer, Server, Silent};
+use super::{
+    account, claimed, disabled, is, iso, locked, seconds, By, MediaServer, Server, Silent,
+    LOCKED_OUT,
+};
 use crate::locking::{Entry, Locking as _, Not};
 
 #[test]
@@ -379,7 +382,11 @@ fn every_lock_the_server_wrote_down_is_read_and_nothing_else() {
     let other = json!({"Id": 8, "Type": "UserPasswordChanged", "UserId": "8c7a0001"});
 
     assert_eq!(
-        locked(&[entry, other]),
+        [entry, other]
+            .iter()
+            .filter(|one| is(one, LOCKED_OUT))
+            .map(locked)
+            .collect::<Vec<_>>(),
         [Ok(Entry {
             number: 7,
             account: "8c7a0001".to_owned(),
@@ -398,7 +405,7 @@ fn a_lock_that_cannot_be_read_whole_stands_by_its_number_beside_the_others() {
             fields.remove(field);
         }
 
-        let read = locked(&[whole.clone(), entry]);
+        let read: Vec<_> = [whole.clone(), entry].iter().map(locked).collect();
         let number = (field != "Id").then_some(7);
 
         assert!(

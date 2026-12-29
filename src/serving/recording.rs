@@ -7,7 +7,7 @@ use crate::formats::claim::Claims;
 use crate::formats::decline::{File, Lapses, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::waiting::Waiting;
-use crate::formats::Unreadable;
+use crate::formats::{TokenHash, Unreadable};
 use crate::locking::Keeping;
 use crate::waiting::Noting;
 
@@ -15,6 +15,13 @@ use crate::waiting::Noting;
 pub(super) struct Records<'a>(pub(super) &'a Path);
 
 impl Records<'_> {
+    /// The account that waits under `token` recorded as signed in to by this service `at`,
+    /// where the record of waiting accounts can be read.
+    pub(super) async fn entered(&self, token: &TokenHash, at: u64) -> Result<bool, Unreadable> {
+        let waiting = self.waiting().await?;
+        Ok(self.note(&waiting.entered(token, at)).await)
+    }
+
     /// The record `file` as `parse` reads it: what it holds, nothing where it has not been
     /// written, or why it cannot be read, whether as text or as a record.
     pub(super) async fn read<T: Default>(

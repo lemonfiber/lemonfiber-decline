@@ -33,6 +33,8 @@ pub(crate) struct Wait {
     /// How many wrong passwords it allows once the invitation is over, where the media server
     /// says so per account.
     pub(crate) allowed: Option<i64>,
+    /// Since when it waits, in seconds since the Unix epoch.
+    pub(crate) since: u64,
     /// Whether wrong passwords are known to lock nothing: written after the account is.
     pub(crate) opened: bool,
     /// When this service last signed in to it itself, in seconds since the Unix epoch: nobody
@@ -87,6 +89,13 @@ impl Default for Waiting {
             used: Vec::new(),
             declining: Vec::new(),
         }
+    }
+}
+
+impl Wait {
+    /// Whether it began to wait longer before `now` than anything here is kept.
+    pub(crate) const fn is_old(&self, now: u64) -> bool {
+        self.since.saturating_add(KEPT_FOR) <= now
     }
 }
 

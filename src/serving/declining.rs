@@ -8,8 +8,9 @@ use crate::declining::{declinable, switched_off, On, Standing};
 use crate::formats::decline::{File, Refusal};
 use crate::formats::waiting::Declining;
 use crate::formats::{TokenHash, Unreadable};
-use crate::locking::{Beneath, Short};
-use crate::media::{MediaServer, Server as _};
+use crate::locking::{Beneath, Locking as _, Short};
+use crate::media::{normalised, MediaServer};
+use crate::policy::{with, DISABLED};
 use crate::waiting::Noting as _;
 
 /// The invitation the secret `token` opens declined, in a task of its own: once begun it is
@@ -83,23 +84,26 @@ async fn turned_down(
 
 /// Every decline that was cut off finished on `server` at `at`: its account switched off where
 /// it is still on, and the refusal recorded.
+///
+/// One whose invitation the core offers no more is dropped, since the account was made ready
+/// for another. An account the server refuses to let be read or written is tried again at the
+/// next look, and holds up nobody else.
 pub(super) async fn finished(
     records: &Records<'_>,
     server: &MediaServer,
     at: u64,
 ) -> Result<(), Short> {
-    let Ok(mut waiting) = records.waiting().await else {
+    let (Ok(mut waiting), Ok(table)) = (records.waiting().await, records.table().await) else {
         return Ok(());
     };
     for declining in waiting.declining.clone() {
-        let account = server.account(&declining.account).await;
-        let account = account.map_err(|_| Short::Silent)?;
-        let off = match account.filter(|account| !account.administrator) {
-            Some(account) => switched_off(&declining.account, account, server).await,
-            None => true,
-        };
-        if !off || !refused(records, &declining, at).await {
-            return Err(if off { Short::Unkept } else { Short::Silent });
+        if table.find(&declining.token).is_some() {
+            if !off(&declining.account, server).await? {
+                continue;
+            }
+            if !refused(records, &declining, at).await {
+                return Err(Short::Unkept);
+            }
         }
         waiting = waiting.declined(&declining.token);
         if !records.note(&waiting).await {
@@ -107,6 +111,26 @@ pub(super) async fn finished(
         }
     }
     Ok(())
+}
+
+/// Whether the account `id` is off on `server`, switched off where it was on. One the server
+/// holds no more is, and an administrator's is left as it is.
+async fn off(id: &str, server: &MediaServer) -> Result<bool, Short> {
+    let account = match server.account_of(id).await {
+        Ok(account) => account,
+        Err(not) => return Short::of(not).map_or(Ok(false), Err),
+    };
+    let Some(account) = account.filter(|one| !one.administrator && !one.disabled) else {
+        return Ok(true);
+    };
+    if account.id.as_deref().map(normalised) != Some(normalised(id)) {
+        return Ok(false);
+    }
+    let policy = with(account.policy, [(DISABLED, true.into())]);
+    match server.rewrite(id, policy).await {
+        Ok(()) => Ok(true),
+        Err(not) => Short::of(not).map_or(Ok(false), Err),
+    }
 }
 
 /// The refusal `declining` came to recorded, and whether it was. Where the record held cannot

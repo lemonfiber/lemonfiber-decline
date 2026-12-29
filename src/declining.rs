@@ -102,9 +102,14 @@ pub(crate) async fn declinable<'a>(
     }
 }
 
-/// Switch `account`, known as `id`, off where it is on, and whether it is off.
+/// Switch `account`, known as `id`, off where it is on, and whether it is off: read again
+/// where the server did not say.
 pub(crate) async fn switched_off(id: &str, account: Account, server: &impl Server) -> bool {
-    account.disabled || server.disable(id, account.policy).await.is_ok()
+    if account.disabled || server.disable(id, account.policy).await.is_ok() {
+        return true;
+    }
+    let now = server.account(id).await.ok().flatten();
+    now.is_some_and(|account| account.disabled)
 }
 
 #[cfg(test)]

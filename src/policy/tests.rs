@@ -21,6 +21,7 @@ fn wait(allowed: Option<i64>) -> Wait {
         token: TokenHash::of("secret"),
         account: "known".to_owned(),
         allowed,
+        since: 1_000,
         opened: true,
         ours: None,
         own: false,

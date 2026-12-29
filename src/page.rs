@@ -91,7 +91,8 @@ fn stands(standing: &Standing) -> (&'static str, String) {
         Standing::Accepted => (
             "This invitation was used already",
             "If that was you, sign in with the password you chose, at the address in your \
-             invitation. If it wasn't you, tell whoever sent it.",
+             invitation. If that doesn't work, or it wasn't you, ask whoever sent it for a new \
+             one.",
         ),
         Standing::Declined => (
             "You declined the invitation",

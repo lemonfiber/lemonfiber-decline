@@ -89,9 +89,10 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
 /// that lifts its own locks is asked for none.
 ///
 /// A decline that was cut off is finished first. Whether a one-time code was used is looked at
-/// before any invitation is taken back, and none is while the media server does not answer:
-/// an account somebody opened with its code is theirs. Invitations are taken back before any
-/// lock is taken over, so none whose window has closed is let in again.
+/// before any invitation is taken back, and none is while the media server does not answer or
+/// that use cannot be recorded: an account somebody opened with its code is theirs.
+/// Invitations are taken back before any lock is taken over, so none whose window has closed
+/// is let in again.
 pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> Result<(), Short> {
     let config = &service.settings.config;
     let records = Records(config);
@@ -99,19 +100,19 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
         Ok(()) => waited(config, server, at).await,
         cut => cut,
     };
-    if let Err(short @ (Short::Silent | Short::Keyless)) = waited {
+    if matches!(waited, Err(Short::Silent | Short::Keyless)) {
         if let Ok(locks) = records.locks().await {
             let _ = records.keep(&locks.answered(false, at)).await;
         }
-        return Err(short);
     }
+    waited?;
     if !super::took_back(service, at).await {
         eprintln!("decline: invitations were taken back and that could not be recorded");
     }
     if server.dialect == Dialect::Jellyfin {
         locks_sought(config, server, at).await?;
     }
-    waited
+    Ok(())
 }
 
 /// Whose invitation is open kept open to them, and each one-time code used ended.
@@ -139,10 +140,11 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
             .then(Waiting::default)
             .ok_or(Short::Unkept)?,
     };
+    let lapses = records.lapses().await.ok();
     let known = Known {
         table: &table,
         refusals: &records.refusals().await.unwrap_or_default(),
-        lapses: &records.lapses().await.unwrap_or_default(),
+        lapses: lapses.as_ref(),
         claims: &claims,
         locks: &locks,
     };

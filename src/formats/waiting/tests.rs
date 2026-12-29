@@ -6,6 +6,7 @@ fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
         token: TokenHash::of(secret),
         account: account.to_owned(),
         allowed: Some(5),
+        since: 1_000,
         opened: true,
         ours: None,
         own: false,

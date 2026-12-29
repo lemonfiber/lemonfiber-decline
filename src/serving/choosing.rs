@@ -14,7 +14,6 @@ use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Locking as _, Short};
 use crate::media::{normalised, MediaServer};
 use crate::policy::{with, ALLOWED};
-use crate::waiting::Noting as _;
 
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
 /// is told instead. The media server is not asked. A record of refusals or lapses that cannot
@@ -122,8 +121,8 @@ async fn taken(
         &records,
     )
     .await;
-    let (entered, at) = (records.waiting().await?, now());
-    let _ = records.note(&entered.entered(&token, at)).await;
+    let at = now();
+    let _ = records.entered(&token, at).await;
     let _ = sought(service, &server, at).await;
     Ok(came)
 }

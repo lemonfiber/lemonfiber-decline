@@ -16,6 +16,7 @@ use crate::formats::decline::{Invitation, Lapses, Left, Outcome, Refusals, Table
 use crate::formats::lock::Locks;
 use crate::formats::server::Dialect;
 use crate::formats::waiting::{Ended, Wait, Waiting};
+use crate::formats::TokenHash;
 use crate::locking::{Locking, Not, Short};
 use crate::media::{normalised, Account, By, Server};
 
@@ -25,12 +26,20 @@ pub(crate) struct Known<'a> {
     pub(crate) table: &'a Table,
     /// What was declined.
     pub(crate) refusals: &'a Refusals,
-    /// What was taken back or left at the end of its window.
-    pub(crate) lapses: &'a Lapses,
+    /// What was taken back or left at the end of its window, where that can be read.
+    pub(crate) lapses: Option<&'a Lapses>,
     /// Who chose a password.
     pub(crate) claims: &'a Claims,
     /// The accounts held for wrong passwords.
     pub(crate) locks: &'a Locks,
+}
+
+impl Known<'_> {
+    /// What the invitation `token` opens came to at the end of its window, where that is on
+    /// record.
+    fn lapsed(&self, token: &TokenHash) -> Option<Outcome> {
+        self.lapses?.of(token).map(|lapse| lapse.outcome)
+    }
 }
 
 /// Where the record of waiting accounts is kept.
@@ -129,11 +138,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         if claim.is_some_and(|claim| claim.finished || !code) {
             return Over::Claimed;
         }
-        let lapse = self.known.lapses.of(&wait.token);
         if self.known.refusals.of(&wait.token).is_some() {
             return Over::Closed;
         }
-        match (lapse.map(|lapse| lapse.outcome), row) {
+        match (self.known.lapsed(&wait.token), row) {
             (Some(Outcome::Left(Left::Claimed)), _) if wait.ended.is_none() => Over::Claimed,
             (None, Some(row)) => Over::Not {
                 issued: row.issued,
@@ -147,14 +155,26 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// Whether `invitation` is one whose account does not wait yet and has to. One with a code
     /// has to also after its window closed, until that was acted on: somebody may have signed in
     /// with it while nobody looked.
+    ///
+    /// So has one with a code whose claim was cut off, though a hold is on record that the claim
+    /// lifted. Where the record of lapses cannot be read, which closed ones were acted on is not
+    /// known, so none of them begins to wait.
     fn opens(&self, invitation: &Invitation) -> bool {
         let known = self.known;
-        (invitation.code || (invitation.open_at(self.now) && self.dialect.limits_accounts()))
+        let claim = known.claims.of(&invitation.token);
+        let cut = invitation.code && claim.is_some_and(|claim| !claim.finished);
+        let open = invitation.open_at(self.now);
+        ((invitation.code && known.lapses.is_some()) || (open && self.applies(invitation)))
             && self.waiting.of(&invitation.token).is_none()
-            && known.claims.of(&invitation.token).is_none()
+            && (claim.is_none() || cut)
             && known.refusals.of(&invitation.token).is_none()
-            && known.lapses.of(&invitation.token).is_none()
-            && known.locks.aside(&invitation.account).is_none()
+            && known.lapsed(&invitation.token).is_none()
+            && (known.locks.aside(&invitation.account).is_none() || cut)
+    }
+
+    /// Whether there is anything to do for the account of `invitation` while it is open.
+    const fn applies(&self, invitation: &Invitation) -> bool {
+        invitation.code || self.dialect.limits_accounts()
     }
 
     /// Whether what `wait` kept of a code that ended is still needed to open its account for the
@@ -223,6 +243,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             allowed: self
                 .dialect
                 .allowed(&account.policy, before.and_then(|wait| wait.allowed)),
+            since: self.now,
             opened: false,
             ours: None,
             own: false,
@@ -240,7 +261,11 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         (issued, code, begun): (u64, bool, bool),
     ) -> Result<(), Short> {
         if wait.ended.is_some() {
-            return self.shut(&wait).await;
+            return if begun && self.own_password(&wait, issued).await? {
+                self.theirs(wait).await
+            } else {
+                self.shut(&wait).await
+            };
         }
         if wait.opened && (!code || wait.own) {
             return Ok(());
@@ -275,6 +300,24 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         self.shut(&wait).await
     }
 
+    /// The account of `wait`, whose code ended, given back to its person: the claim that was cut
+    /// off had set the password they chose.
+    async fn theirs(&mut self, mut wait: Wait) -> Result<(), Short> {
+        let ended = wait.ended.as_ref();
+        let provider = ended.and_then(|ended| ended.provider.clone());
+        let account = self.read(&wait.account).await?;
+        let shut = account.filter(|one| self.dialect.is_shut(&one.policy));
+        let opened = shut.and_then(|one| self.dialect.opened(&one.policy, provider.as_deref()));
+        if let Some(policy) = opened {
+            if !self.write(&wait.account, policy).await? {
+                return Ok(());
+            }
+        }
+        wait.own = true;
+        wait.ended = None;
+        self.noted(self.waiting.clone().with(wait)).await
+    }
+
     /// Whether the person set a password of their own at the media server itself, so what opens
     /// the account is no code any more.
     async fn own_password(&self, wait: &Wait, issued: u64) -> Result<bool, Short> {
@@ -298,8 +341,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
 
     /// The account of `wait` as it was before its invitation: how many wrong passwords it
     /// allows, and what signs it in where its person `claimed` it. It waits no more once the
-    /// server took that, or holds no such account. One made an administrator meanwhile is not
-    /// written, and waits until it is none.
+    /// server took that, or this service removed the account. One the server does not know waits
+    /// for thirty days, since another server may be acted on for now, and one made an
+    /// administrator meanwhile is not written and waits until it is none.
     ///
     /// Where a code ended and nobody chose a password, the account stays as it is: no password
     /// opens it, and wrong ones that were counted would end the session that goes on.
@@ -313,6 +357,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             !account.administrator
                 && account.id.as_deref().map(normalised) == Some(normalised(&wait.account))
         };
+        let removed = self.known.lapsed(&wait.token) == Some(Outcome::Removed);
+        if read.is_none() && !removed && !wait.is_old(self.now) {
+            return Ok(());
+        }
         if let Some(account) = read {
             if !writable(&account) {
                 return Ok(());

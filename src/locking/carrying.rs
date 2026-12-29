@@ -47,7 +47,13 @@ pub(super) fn carried_on(
     closed: Option<bool>,
 ) -> (Standing, Option<Value>) {
     let Some(account) = account else {
-        return (Standing::Gone, None);
+        let away = match &lock.standing {
+            Standing::Taking(aside) | Standing::Held(aside) | Standing::Away(aside) => {
+                Standing::Away(aside.clone())
+            }
+            _ => Standing::Gone,
+        };
+        return (away, None);
     };
     let policy = &account.policy;
     let over = |aside: &SetAside| {
@@ -59,7 +65,7 @@ pub(super) fn carried_on(
         (standing, lifted(policy, aside))
     };
     match &lock.standing {
-        Standing::Taking(aside) if holds(policy) => {
+        Standing::Taking(aside) | Standing::Away(aside) if holds(policy) => {
             let fell = account.disabled && closed == Some(false);
             match fell.then(|| judged(now, lock.at, policy, Some(aside))) {
                 Some(Standing::Taking(aside)) => {
@@ -69,13 +75,17 @@ pub(super) fn carried_on(
                 _ => over(aside),
             }
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled && closed == Some(true) => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_)
+            if account.disabled && closed == Some(true) =>
+        {
             (Standing::LeftOff, None)
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled && closed.is_none() => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_)
+            if account.disabled && closed.is_none() =>
+        {
             (Standing::NotTold(Untold::Unread), None)
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_) if account.disabled => {
             match judged(now, lock.at, policy, None) {
                 Standing::Taking(aside) => (Standing::Held(aside), Some(held(policy.clone()))),
                 untold => (untold, None),

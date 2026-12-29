@@ -7,13 +7,13 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::rejection::FormRejection;
-use axum::extract::{ConnectInfo, Form, Path, State};
+use axum::extract::{ConnectInfo, Form, FromRequest as _, Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::choosing::claimed;
+use super::listening::Bounds;
 use super::recording::Records;
 use super::{now, Service};
 use crate::claiming::Chosen;
@@ -117,13 +117,18 @@ pub(super) async fn password(
     ConnectInfo(from): ConnectInfo<SocketAddr>,
     Path(token): Path<String>,
     headers: HeaderMap,
-    typed: Result<Form<Typed>, FormRejection>,
+    request: Request,
 ) -> Response {
     let (name, least) = match asked(&service, &token, Some(from)).await {
         Ok(open) => open,
         Err(said) => return said.into_response(),
     };
-    let typed = typed.map(|Form(typed)| typed).unwrap_or_default();
+    let asking = Bounds::household().asking;
+    let read = tokio::time::timeout(asking, Form::<Typed>::from_request(request, &()));
+    let Ok(read) = read.await else {
+        return StatusCode::REQUEST_TIMEOUT.into_response();
+    };
+    let typed = read.map(|Form(typed)| typed).unwrap_or_default();
     let wrong = if typed.password == typed.again {
         match claimed(service, ChosenAt::Page, (token.clone(), typed.password)).await {
             Chosen::Claimed => return answer(StatusCode::OK, &Said::Chosen(name)),

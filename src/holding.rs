@@ -56,35 +56,22 @@ impl Holding {
             .map_err(|_| refused(&format!("{} could not be written", file.name())))
     }
 
-    /// Leave the media server acted on for `server`, where that is another: the key held is
-    /// taken away first, so it is never sent to the other one, and what was set aside of the
-    /// accounts of the one is kept under its name until it is acted on again. Which one it was
-    /// is not known where that cannot be read, and then what was set aside stays where it is.
-    ///
-    /// A move away that was cut off may have put the records of `server` itself by, so they are
-    /// put back also where it is the one acted on already.
+    /// The key held taken away where `server` is another than the one acted on, or which that
+    /// is cannot be read: no key is ever sent to a server it is not for.
     async fn moved_to(&self, server: &ActsOn) -> Result<(), Failure> {
         let named = |base: Https| base.to_string();
         let from = acted_on(&self.0.settings)
             .await
             .map(|(_, base)| named(base));
-        let to = Https::parse(&server.address).map(named);
-        let of = |name: &str, server: Option<String>| {
-            let hash = server.map(|address| TokenHash::of(&address))?;
-            let short: String = hash.as_str().chars().take(16).collect();
-            Some(self.config().join(format!("{name}.of-{short}")))
-        };
-        let key = (from != to).then(|| self.config().join(File::Key.name()));
-        let mut moves = Vec::new();
-        for name in [File::Locks.name(), File::Waiting.name()] {
-            let kept = of(name, from.clone()).zip(of(name, to.clone()));
-            moves.extend(kept.map(|kept| (self.config().join(name), kept)));
+        if from == Https::parse(&server.address).map(named) {
+            return Ok(());
         }
-        tokio::task::spawn_blocking(move || put_by(key.as_deref(), &moves))
-            .await
-            .map_err(std::io::Error::other)
-            .flatten()
-            .map_err(|_| refused("what is held for the media server before could not be put by"))
+        match tokio::fs::remove_file(self.config().join(File::Key.name())).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(refused(
+                "the key held for the media server before could not be taken away",
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The record `file` as `parse` reads it, an empty one where it is not there, or why it
@@ -279,7 +266,7 @@ fn locked_out(lock: &Lock) -> Option<LockedOut> {
         Standing::Lifted => (LockStanding::Lifted, None),
         Standing::LeftOff => (LockStanding::LeftOff, None),
         Standing::NotTold(why) => (LockStanding::NotTold { why: untold(*why) }, None),
-        Standing::Gone => return None,
+        Standing::Gone | Standing::Away(_) => return None,
     };
     Some(LockedOut {
         account: lock.account.clone(),
@@ -361,30 +348,6 @@ pub(crate) async fn set_aside(config: &Path, name: &str, at: u64) -> std::io::Re
     })
     .await
     .map_err(std::io::Error::other)?
-}
-
-/// `key` taken away where one is named, and of each of `moves` the record kept as the first of
-/// two names, unless one is kept there already, and the one kept as the second put in its
-/// place. Without a key nothing is recorded, so a move that was cut off is finished as it was.
-///
-/// # Errors
-///
-/// Why the key could not be taken away or a record not moved.
-fn put_by(key: Option<&Path>, moves: &[(PathBuf, (PathBuf, PathBuf))]) -> std::io::Result<()> {
-    let absent_is_fine = |moved: std::io::Result<()>| {
-        moved.or_else(|error| {
-            let absent = error.kind() == std::io::ErrorKind::NotFound;
-            absent.then_some(()).ok_or(error)
-        })
-    };
-    key.map_or(Ok(()), |key| absent_is_fine(std::fs::remove_file(key)))?;
-    for (record, (theirs, its)) in moves {
-        if theirs != its && !theirs.try_exists()? {
-            absent_is_fine(std::fs::rename(record, theirs))?;
-        }
-        absent_is_fine(std::fs::rename(its, record))?;
-    }
-    Ok(())
 }
 
 /// Whether the record `name` in `config` may ever have been set aside: one is there, or

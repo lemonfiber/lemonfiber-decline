@@ -56,8 +56,11 @@ pub(crate) enum Standing {
     Lifted,
     /// Somebody switched the account off meanwhile, so it stays off.
     LeftOff,
-    /// The media server no longer holds the account.
+    /// The media server holds no such account.
     Gone,
+    /// The media server does not know the account no password opened: it was removed, or
+    /// another server is acted on for now. It is carried on where one knows it again.
+    Away(SetAside),
     /// It stays off, because it could not be told who switched it off.
     NotTold(Untold),
 }
@@ -65,7 +68,15 @@ pub(crate) enum Standing {
 impl Standing {
     /// Whether nothing is left to do for it.
     pub(crate) const fn over(&self) -> bool {
-        !matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
+        !matches!(
+            self,
+            Self::Seen | Self::Taking(_) | Self::Held(_) | Self::Away(_)
+        )
+    }
+
+    /// Whether the account, which the media server knows, is not let in again yet.
+    const fn stands(&self) -> bool {
+        matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
     }
 }
 
@@ -94,7 +105,7 @@ impl Lock {
     /// then on, with what this one set aside.
     fn fallen_again(self, newer: Self) -> Self {
         let standing = match self.standing {
-            Standing::Held(aside) => Standing::Taking(aside),
+            Standing::Held(aside) | Standing::Away(aside) => Standing::Taking(aside),
             other => other,
         };
         Self {
@@ -253,7 +264,9 @@ impl Locks {
             .rev()
             .filter(|lock| normalised(&lock.account) == normalised(account))
             .find_map(|lock| match &lock.standing {
-                Standing::Taking(aside) | Standing::Held(aside) => Some(aside),
+                Standing::Taking(aside) | Standing::Held(aside) | Standing::Away(aside) => {
+                    Some(aside)
+                }
                 _ => None,
             })
     }
@@ -270,11 +283,12 @@ impl Locks {
         left
     }
 
-    /// These, without the locks that were over long before `now`.
+    /// These, without the locks that were over long before `now`, or whose account the media
+    /// server has not known for as long.
     #[must_use]
     pub(crate) fn pruned(mut self, now: u64) -> Self {
         self.kept
-            .retain(|lock| !lock.standing.over() || lock.at.saturating_add(KEPT_FOR) > now);
+            .retain(|lock| lock.at.saturating_add(KEPT_FOR) > now || lock.standing.stands());
         self.blurred
             .retain(|one| one.met.saturating_add(KEPT_FOR) > now);
         self

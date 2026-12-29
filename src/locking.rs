@@ -17,6 +17,7 @@ use serde_json::Value;
 use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
 use crate::formats::waiting::Waiting;
 use crate::media::{normalised, Account, By, Server, Silent};
+use crate::policy::{with, ALLOWED, ANY_NUMBER, PROVIDER};
 
 mod carrying;
 
@@ -148,11 +149,17 @@ pub(crate) async fn passed(
     let from = now.saturating_sub(READ_AGAIN);
     let mut entries: Vec<Entry> = listed.into_iter().filter_map(Result::ok).collect();
     entries.sort_by_key(|entry| (entry.at, entry.number));
-    for entry in &entries {
+    for (place, entry) in entries.iter().enumerate() {
         if ended.is_err() {
             return (locks, ended);
         }
-        if !locks.seen.holds(entry.number, entry.at) {
+        if locks.seen.holds(entry.number, entry.at) {
+            continue;
+        }
+        let mut later = entries.iter().skip(place + 1);
+        if later.any(|one| one.account == entry.account) {
+            locks = locks.looked_at(entry.number, None);
+        } else {
             (locks, ended) = met(now, locks, entry, server, keeping, &closed).await;
         }
     }
@@ -283,8 +290,17 @@ async fn stepped(
             };
         }
     }
-    let after = locks.refused(&lock.account, false, now);
-    kept(after.standing(&lock.account, lock.at, &standing), keeping).await
+    let after = locks.clone().refused(&lock.account, false, now);
+    let after = after.standing(&lock.account, lock.at, &standing);
+    renewed(&locks, after, keeping).await
+}
+
+/// `after` recorded in the place of `before`, where it is another.
+async fn renewed(before: &Locks, after: Locks, keeping: &impl Keeping) -> Passed {
+    if &after == before {
+        return (after, Ok(()));
+    }
+    kept(after, keeping).await
 }
 
 /// `lock` as one whose account the server refuses to let be read or written: tried again at
@@ -294,10 +310,7 @@ async fn refused(now: u64, locks: Locks, lock: &Lock, keeping: &impl Keeping) ->
     if lock.standing == Standing::Seen && now.saturating_sub(lock.at) > FRESH_FOR {
         after = after.standing(&lock.account, lock.at, &Standing::NotTold(Untold::Refused));
     }
-    if after == locks {
-        return (locks, Ok(()));
-    }
-    kept(after, keeping).await
+    renewed(&locks, after, keeping).await
 }
 
 /// `locks` recorded.
@@ -354,7 +367,8 @@ pub(crate) fn nobody(provider: &str) -> bool {
 ///
 /// Both are this service's own doing and no sign that somebody claimed the account, so an
 /// invitation declined or lapsed meanwhile is judged as if there were neither. The accounts
-/// it lists as shut are those no one-time code explains.
+/// it lists as shut are those no one-time code explains, and one whose code ended stays shut
+/// when a hold on it is lifted.
 pub(crate) struct Beneath<'a, S> {
     /// The media server.
     pub(crate) server: &'a S,
@@ -392,6 +406,14 @@ impl<S: Locking> Locking for Beneath<'_, S> {
     }
 
     async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
+        let policy = if self.waiting.ended(id).is_some() {
+            with(
+                policy,
+                [(PROVIDER, NOBODY.into()), (ALLOWED, ANY_NUMBER.into())],
+            )
+        } else {
+            policy
+        };
         self.server.rewrite(id, policy).await
     }
 }

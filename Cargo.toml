@@ -36,6 +36,7 @@ subtle = { version = "2.6", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "4507185182da91a791d5934fd683a6120cad8cbf", features = ["test-support"] }
 lemonfiber-plugin = { git = "https://github.com/lemonfiber/lemonfiber", rev = "4507185182da91a791d5934fd683a6120cad8cbf" }
 tower = { version = "0.5", default-features = false, features = ["util"] }
