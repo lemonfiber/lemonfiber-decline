@@ -9,7 +9,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lemonfiber_ports::sealing::{seal, Bound};
-use lemonfiber_ports::service::{Claiming, Declining as _};
+use lemonfiber_ports::service::{ClaimedAt, Claiming, Declining as _};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -40,6 +40,20 @@ struct Kept {
     asked: Vec<&'static str>,
     silent_after: usize,
     opens: &'static str,
+    odd: Odd,
+}
+
+/// What a media server does that it should not, or seldom does.
+#[derive(Default, PartialEq)]
+enum Odd {
+    #[default]
+    Nothing,
+    /// It holds the account no more.
+    Gone,
+    /// It sets another password than the one asked for, and says it failed.
+    SetsAnother,
+    /// Its log holds nothing from before the invitation.
+    Forgets,
 }
 
 type House = Arc<Mutex<Kept>>;
@@ -76,15 +90,29 @@ fn answers(house: &House, what: &'static str) -> bool {
 
 const SILENT: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
+fn user(house: &House) -> Value {
+    with(house, |house| {
+        let last = house.signed_in.map(crate::media::iso);
+        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastLoginDate": last})
+    })
+}
+
 async fn read(State(house): State<House>) -> (StatusCode, Json<Value>) {
     if !answers(&house, "read") {
         return (SILENT, Json(Value::Null));
     }
-    let user = with(&house, |house| {
-        let last = house.signed_in.map(crate::media::iso);
-        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastLoginDate": last})
-    });
-    (StatusCode::OK, Json(user))
+    if with(&house, |house| house.odd == Odd::Gone) {
+        return (StatusCode::NOT_FOUND, Json(Value::Null));
+    }
+    (StatusCode::OK, Json(user(&house)))
+}
+
+async fn logged(State(house): State<House>) -> Json<Value> {
+    if with(&house, |house| house.odd == Odd::Forgets) {
+        Json(json!({"TotalRecordCount": 0, "Items": []}))
+    } else {
+        super::log(Vec::new())
+    }
 }
 
 async fn written(State(house): State<House>, Json(policy): Json<Value>) -> StatusCode {
@@ -123,6 +151,10 @@ async fn chooses(
     if !answers(&house, "password") {
         return SILENT;
     }
+    if with(&house, |house| house.odd == Odd::SetsAnother) {
+        with(&house, |house| "another".clone_into(&mut house.password));
+        return StatusCode::INTERNAL_SERVER_ERROR;
+    }
     let chosen = words.get("NewPw").and_then(Value::as_str);
     with(&house, |house| {
         if words.get("CurrentPw") == Some(&json!(house.password)) {
@@ -142,16 +174,16 @@ async fn signs_out(State(house): State<House>) -> StatusCode {
 
 fn keeping(house: &House) -> Router {
     Router::new()
-        .route("/Users", get(|| async { Json(json!([])) }))
+        .route(
+            "/Users",
+            get(|State(house): State<House>| async move { Json(json!([user(&house)])) }),
+        )
         .route("/Users/{id}", get(read))
         .route("/Users/{id}/Policy", post(written))
         .route("/Users/{id}/Password", post(chooses))
         .route("/Users/AuthenticateByName", post(signs_in))
         .route("/Sessions/Logout", post(signs_out))
-        .route(
-            "/System/ActivityLog/Entries",
-            get(|| async { super::log(Vec::new()) }),
-        )
+        .route("/System/ActivityLog/Entries", get(logged))
         .with_state(house.clone())
 }
 
@@ -206,6 +238,7 @@ impl Invited {
             asked: Vec::new(),
             silent_after: usize::MAX,
             opens: "known",
+            odd: Odd::Nothing,
         }));
         let server = served(&config, keeping(&house));
         let limit = Limit {
@@ -304,6 +337,8 @@ async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
     assert!(!said.contains(MINE));
+    let made = ana.contract().claims().await.unwrap_or_default().claims;
+    assert_eq!(made.first().map(|one| one.by), Some(ClaimedAt::Page));
 
     let again = ana.chooses("another password").await;
     assert!(again.contains("This invitation was used already"));
@@ -631,4 +666,71 @@ async fn a_media_server_that_cannot_be_read_back_is_not_asked() {
     assert!(ana.chooses(MINE).await.contains(UNCHANGED));
 
     assert!(ana.asked().is_empty());
+}
+
+#[tokio::test]
+async fn a_password_sent_too_often_is_turned_away() {
+    let ana = Invited::new("limited");
+    for _ in 0..100 {
+        assert!(ana.types(MINE, "another").await.contains("not the same"));
+    }
+
+    let path = format!("/invitation/{SECRET}/password");
+    let (status, said, _) = ana.sends(&path, &form(MINE, MINE), false).await;
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(said.contains("Wait a minute, then try again."));
+    assert_eq!(ana.password(), INTERIM);
+}
+
+#[tokio::test]
+async fn an_account_the_media_server_no_longer_holds_is_not_open() {
+    let ana = Invited::new("gone");
+    with(&ana.house, |house| house.odd = Odd::Gone);
+
+    assert!(ana.chooses(MINE).await.contains(SHUT));
+    assert!(ana.claims().claims.is_empty());
+}
+
+/// Where neither password opens the account afterwards, whether somebody has it is not known,
+/// so the invitation counts as used.
+#[tokio::test]
+async fn a_change_that_left_neither_password_counts_as_used() {
+    let ana = Invited::new("neither");
+    with(&ana.house, |house| house.odd = Odd::SetsAnother);
+
+    assert!(ana.chooses(MINE).await.contains("used already"));
+
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(false));
+}
+
+/// A record of locks that was lost is made up from the server's list, where an account whose
+/// code ended is no unexplained one.
+#[tokio::test]
+async fn an_account_a_code_ended_on_is_not_reported_as_shut_for_no_reason() {
+    let at = now();
+    let ana = Invited::with_a_code_used("reconciled", at).await;
+    let _ = std::fs::remove_file(ana.config.0.join(File::Locks.name()));
+
+    assert_eq!(looked(&ana.service, at + 20).await, Ok(()));
+
+    let locks = ana.contract().locks().await.unwrap_or_default();
+    assert!(locks.locks.is_empty());
+    assert!(!ana.config.read(File::Locks).is_empty());
+}
+
+/// Jellyfin says whose password moved, so where its log no longer reaches back nothing is
+/// declined on a guess.
+#[tokio::test]
+async fn a_log_that_no_longer_reaches_back_declines_nothing() {
+    let ana = Invited::new("forgets");
+    with(&ana.house, |house| house.odd = Odd::Forgets);
+
+    let path = format!("/invitation/{SECRET}/decline");
+    let (_, said, _) = ana.sends(&path, "x=1", false).await;
+
+    assert!(said.contains("Nothing was declined."));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
 }

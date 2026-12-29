@@ -565,6 +565,10 @@ async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
 }
 
 impl crate::media::Server for House {
+    fn logs_by_account(&self) -> bool {
+        true
+    }
+
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
         Ok(self.account_of(id).await?)
     }

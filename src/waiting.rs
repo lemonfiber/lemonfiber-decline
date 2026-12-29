@@ -42,8 +42,9 @@ pub(crate) trait Noting {
 /// How an account that waited stands with its invitation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Over {
-    /// The invitation is still open, or its end not recorded yet.
-    Not,
+    /// The invitation, made at `issued`, is still open, or its end not recorded yet; `code`
+    /// where its password is a one-time code.
+    Not { issued: u64, code: bool },
     /// Its person chose a password, so what signs them in is given back.
     Claimed,
     /// It ended with nobody having chosen one, so a code that was used stays ended.
@@ -98,7 +99,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         }
         for wait in self.waiting.kept.clone() {
             match self.over(&wait) {
-                Over::Not => self.kept_open(wait).await?,
+                Over::Not { issued, code } => self.kept_open(wait, issued, code).await?,
                 Over::Claimed => {}
                 Over::Closed => self.put_back(&wait, false).await?,
             }
@@ -117,8 +118,13 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         match self.known.lapses.of(&wait.token).map(|lapse| lapse.outcome) {
             Some(Outcome::Left(Left::Claimed)) if wait.ended.is_none() => Over::Claimed,
             Some(_) => Over::Closed,
-            None if self.known.table.find(&wait.token).is_none() => Over::Closed,
-            None => Over::Not,
+            None => {
+                let row = self.known.table.find(&wait.token);
+                row.map_or(Over::Closed, |row| Over::Not {
+                    issued: row.issued,
+                    code: row.code,
+                })
+            }
         }
     }
 
@@ -183,11 +189,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
 
     /// The account of `wait` kept open to its person: wrong passwords lock nothing, and a
     /// one-time code opens it no more once somebody signed in with it.
-    async fn kept_open(&mut self, mut wait: Wait) -> Result<(), Short> {
-        let row = self.known.table.find(&wait.token);
-        let Some((issued, code)) = row.map(|row| (row.issued, row.code)) else {
-            return Ok(());
-        };
+    async fn kept_open(&mut self, mut wait: Wait, issued: u64, code: bool) -> Result<(), Short> {
         if wait.opened && (!code || wait.ended.is_some()) {
             return self.shut(&wait).await;
         }
@@ -207,19 +209,17 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         if !code {
             return Ok(());
         }
-        if wait.ended.is_none() {
-            let Some(at) = account.signed_in.filter(|at| *at > issued) else {
-                return Ok(());
-            };
-            if account.signed_in_by != By::Own || self.own_password(&wait, issued).await? {
-                return Ok(());
-            }
-            wait.ended = Some(Ended {
-                at: at.min(self.now),
-                provider: self.dialect.signs_in(&account.policy),
-            });
-            self.noted(self.waiting.clone().with(wait.clone())).await?;
+        let Some(at) = account.signed_in.filter(|at| *at > issued) else {
+            return Ok(());
+        };
+        if account.signed_in_by != By::Own || self.own_password(&wait, issued).await? {
+            return Ok(());
         }
+        wait.ended = Some(Ended {
+            at: at.min(self.now),
+            provider: self.dialect.signs_in(&account.policy),
+        });
+        self.noted(self.waiting.clone().with(wait.clone())).await?;
         self.shut(&wait).await
     }
 

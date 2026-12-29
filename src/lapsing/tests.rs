@@ -57,6 +57,10 @@ impl Fake {
 }
 
 impl Server for Fake {
+    fn logs_by_account(&self) -> bool {
+        true
+    }
+
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
         self.account.clone()
     }

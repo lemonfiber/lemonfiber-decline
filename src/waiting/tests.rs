@@ -150,6 +150,10 @@ impl Locking for House {
 }
 
 impl Server for House {
+    fn logs_by_account(&self) -> bool {
+        true
+    }
+
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
         Err(Silent)
     }

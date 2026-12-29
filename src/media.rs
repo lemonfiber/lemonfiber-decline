@@ -83,9 +83,7 @@ pub(crate) trait Server {
 
     /// Whether the server's log says on which account a password moved, so that it can say of
     /// one at all whether it was claimed.
-    fn logs_by_account(&self) -> bool {
-        true
-    }
+    fn logs_by_account(&self) -> bool;
 
     /// Write `policy` back for the account `id`, with `IsDisabled` set.
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent>;
