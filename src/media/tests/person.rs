@@ -21,10 +21,10 @@ const WHO: [&str; 3] = ["authorization", "x-emby-authorization", "x-emby-token"]
 /// A media server that answers everything with `answer`, and what it heard.
 fn saying(status: StatusCode, answer: Value) -> (MediaServer, Heard) {
     let heard = Heard::default();
-    let hears = move |State(heard): State<Heard>,
-                      at: Uri,
-                      headers: HeaderMap,
-                      Json(body): Json<Value>| async move {
+    let listening = move |State(heard): State<Heard>,
+                          at: Uri,
+                          headers: HeaderMap,
+                          Json(body): Json<Value>| async move {
         let who = WHO.iter().filter_map(|name| {
             let said = headers.get(*name)?.to_str().ok()?;
             Some(((*name).to_owned(), said.to_owned()))
@@ -34,7 +34,7 @@ fn saying(status: StatusCode, answer: Value) -> (MediaServer, Heard) {
         }
         (status, Json(answer))
     };
-    let app = Router::new().fallback(hears).with_state(heard.clone());
+    let app = Router::new().fallback(listening).with_state(heard.clone());
     (jellyfin(answering(app)), heard)
 }
 
@@ -94,8 +94,8 @@ async fn every_step_is_asked_as_the_person_in_each_servers_own_way() {
 
 #[tokio::test]
 async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
-    let (refuses, _) = saying(StatusCode::UNAUTHORIZED, Value::Null);
-    let refused = refuses.sign_in("ana", "wrong").await;
+    let (server, _) = saying(StatusCode::UNAUTHORIZED, Value::Null);
+    let refused = server.sign_in("ana", "wrong").await;
     assert!(refused.is_ok_and(|signed| signed.is_none()));
 
     for (status, answer, not) in [

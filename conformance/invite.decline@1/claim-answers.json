@@ -1,0 +1,10 @@
+{
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:8c5cea243f077a5cbb1106444ba2d5c6a91faa4764c06dfe7206d90fa9f859ef",
+  "note": "What came of choosing a password with a secret no invitation was made with: it is not open, and the media server is not asked.",
+  "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/claim", "accept": "application/json"},
+  "response": {
+    "status": 200,
+    "headers": {"content-type": "application/json"},
+    "json": "not-open"
+  }
+}

@@ -9,12 +9,20 @@
 
 ## What this repo is
 
-The decline service: the one image that answers an invitation's decline address (ADR-0029). One Rust crate and one distroless image. See the spec:
+The decline service: the one image that answers an invitation at the page its personal link opens (ADR-0029, ADR-0072). One Rust crate and one distroless image. See the spec:
 [`30-repos/lemonfiber-decline.md`](https://github.com/lemonfiber/spec/blob/main/30-repos/lemonfiber-decline.md).
 
 ## The one rule you cannot break here
 
-**It acts only on what the core's invitation table names.** It takes the table, its Jellyfin key and the pins of the certificates Jellyfin's internal TLS port may present over `invite.decline`, on a port of its own that the household never reaches, under the plugin's key. It reaches Jellyfin only over TLS, at that port, and sends the key only to a certificate whose SHA-256 is pinned. It makes fixed Jellyfin calls (ADR-0029 §2b) and forwards nothing. Its whole effect on an account the table names is one of two: `IsDisabled` from false to true, on a refusal or when an invitation's window closes, or the account removed, when its window closes and every guard in ADR-0029 §2a holds on reads made just before the call. Nothing is removed on doubt, and nothing is left open on it: where whether an account was claimed cannot be read, the record of lapses or of refusals cannot be read, or a record of refusals was ever set aside, it is switched off and kept. A record of refusals that cannot be read is set aside under a dated name when the next refusal is recorded, and a fresh one started; nothing deletes a record set aside. A route that passes a request through to Jellyfin, an account the table does not name being touched, or a removal without every guard holding, is a defect however it is reached.
+**With its key it changes only what ADR-0029 §2b and ADR-0072 §7 name, on the accounts the core's invitation table names and those the media server itself locked.** It takes the table, its key for the media server, which server that is and the pins of the certificates its internal TLS port may present over `invite.decline`, on a port of its own that the household never reaches, under the plugin's key. It reaches the media server only over TLS, at that port, and sends the key only to a certificate whose SHA-256 is pinned. It forwards nothing.
+
+- **The key sets no password.** A chosen one is set as the person, signed in with the password only the invitation's secret opens (`src/claiming.rs`). The secret, both passwords and the code are in no log line, no error and no `Debug`, and nothing is stored that opens them.
+- **Whoever does not hold an open invitation's secret is told one and the same thing**, to the byte, before the media server is asked anything (`src/serving/answering.rs`).
+- **A policy is written back whole**, changed only in the fields `src/policy.rs` and `src/locking/carrying.rs` name. An account is switched on only where the media server locked it itself, and never on Emby. An administrator's account is written only to let it in again after such a lock.
+- **Every record is written before the account is**, and a stop between the two is finished at the next look.
+- **What cannot be read is never taken for empty.** Without the table or the record of claims nothing is taken back, chosen or declined, and that is said. Nothing is removed on doubt, and nothing is left open on it: an account is removed only where every guard in ADR-0029 §2a holds on reads made just before the call, and otherwise switched off and kept. A record that is set aside is kept under a dated name; nothing deletes one.
+
+A route that passes a request through to the media server, an account written that none of this names, or a removal without every guard holding, is a defect however it is reached.
 
 ## Code standards (enforced)
 
