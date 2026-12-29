@@ -214,6 +214,100 @@ async fn with_no_key_nothing_is_asked_and_a_silent_server_is_told_apart() {
     assert_eq!(unlooked(&config), None);
 }
 
+#[tokio::test]
+async fn a_service_that_starts_beside_a_silent_server_goes_on_looking() {
+    let config = Config::new("locked-start-silent");
+    config.write(File::Key, "the-key\n");
+    config.write(File::Pins, &format!("{}\n", "ab".repeat(32)));
+    let before = now();
+
+    let looking = locking(service(&config, NOWHERE, Limit::standard()));
+    let ended = tokio::time::timeout(Duration::from_secs(3), looking).await;
+
+    assert!(ended.is_err());
+    assert!(unlooked(&config).is_some_and(|since| since >= before));
+}
+
+/// The record of lapses cannot be written because a directory stands where its copy goes.
+#[tokio::test]
+async fn an_invitation_taken_back_unrecorded_stays_shut_and_is_recorded_once_it_can_be() {
+    let config = Config::new("locked-lapse-unkept");
+    let at = now();
+    invited(&config, at - 60);
+    let (server, policy) = house(&config, at);
+    if let Some(fields) = policy
+        .lock()
+        .ok()
+        .as_deref_mut()
+        .and_then(Value::as_object_mut)
+    {
+        fields.insert("IsDisabled".to_owned(), json!(false));
+    }
+    let service = service(&config, &server, Limit::standard());
+    let in_the_way = config.0.join(format!("{}.writing", File::Lapses.name()));
+    let _ = std::fs::create_dir(&in_the_way);
+
+    assert_eq!(looked(&service, at + 5).await, Ok(()));
+    assert_eq!(outcome(&config), None);
+    assert!(off(&policy));
+
+    let _ = std::fs::remove_dir(&in_the_way);
+    assert_eq!(looked(&service, at + 15).await, Ok(()));
+    assert!(outcome(&config).is_some());
+    assert!(off(&policy));
+}
+
+/// The server's log holds an entry of a lock that does not say whose account it is.
+#[tokio::test]
+async fn what_a_look_met_and_could_not_read_is_kept_and_met_once() {
+    let config = Config::new("locked-blurred");
+    config.write(File::Key, "the-key\n");
+    let at = now();
+    let date = crate::jellyfin::iso(at);
+    let app = Router::new().route(
+        "/System/ActivityLog/Entries",
+        get(move || async move {
+            super::log(vec![
+                json!({"Id": 9, "Type": "UserLockedOut", "Date": date}),
+            ])
+        }),
+    );
+    let server = served(&config, app);
+    let service = service(&config, &server, Limit::standard());
+
+    for later in [5, 15] {
+        assert_eq!(looked(&service, at + later).await, Ok(()));
+        let kept = Locks::read(&config.read(File::Locks)).unwrap_or_default();
+        let blurred: Vec<_> = kept.blurred.iter().map(|one| one.number).collect();
+        assert_eq!((blurred, kept.kept.len()), (vec![Some(9)], 0));
+    }
+}
+
+/// The record of locks cannot be written because a directory stands where its copy goes.
+#[tokio::test]
+async fn a_look_that_could_not_be_recorded_says_so_and_the_next_one_goes_on() {
+    let config = Config::new("locked-unkept");
+    config.write(File::Key, "the-key\n");
+    config.write(File::Pins, &format!("{}\n", "ab".repeat(32)));
+    let silent = service(&config, NOWHERE, Limit::standard());
+    let in_the_way = config.0.join(format!("{}.writing", File::Locks.name()));
+    let _ = std::fs::create_dir(&in_the_way);
+    let at = now();
+
+    assert_eq!(looked(&silent, at).await, Err(Short::Unkept));
+    assert_eq!(unlooked(&config), None);
+
+    let _ = std::fs::remove_dir(&in_the_way);
+    assert_eq!(looked(&silent, at + 10).await, Err(Short::Silent));
+    assert_eq!(unlooked(&config), Some(at + 10));
+
+    let (server, policy) = house(&config, at);
+    let answering = service(&config, &server, Limit::standard());
+    assert_eq!(looked(&answering, at + 20).await, Ok(()));
+    assert_eq!(unlooked(&config), None);
+    assert!(!off(&policy));
+}
+
 #[test]
 fn looks_grow_rarer_while_the_server_is_silent_and_go_back_once_it_answers() {
     let silent = Some(Short::Silent);

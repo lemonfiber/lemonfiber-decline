@@ -318,9 +318,7 @@ async fn finished(
     closed: &impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
     for lock in locks.unfinished() {
-        let Some(lock) = locks.left(&lock.account) else {
-            continue;
-        };
+        let lock = locks.left(&lock.account).unwrap_or(lock);
         if matches!(lock.standing, Standing::Held(_)) && lock.until > now {
             continue;
         }

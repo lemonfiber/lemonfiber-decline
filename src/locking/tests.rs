@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::carrying::PROVIDER;
+use super::carrying::{self, PROVIDER};
 use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::jellyfin::{Account, By, Silent};
@@ -601,4 +601,17 @@ async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
         assert_eq!(who(known), Some(by), "{provider}");
         assert_eq!(who(unknown), Some(By::Nobody), "{provider}");
     }
+}
+
+#[test]
+fn a_policy_that_holds_no_fields_is_left_as_it_is() {
+    for policy in [json!(null), json!("none"), json!([1])] {
+        let written = carrying::with(policy.clone(), [(PROVIDER, json!(NOBODY))]);
+
+        assert_eq!(written, policy);
+    }
+    assert_eq!(
+        carrying::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
+        json!({"Kept": 3, PROVIDER: NOBODY})
+    );
 }
