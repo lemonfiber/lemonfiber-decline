@@ -8,8 +8,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::super::looking::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
-use super::super::passed;
-use super::{asked, now, served, service, Config, NOWHERE};
+use super::{asked, now, passed, served, service, Config, NOWHERE};
 use crate::formats::decline::{
     File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
 };
@@ -198,7 +197,7 @@ async fn a_record_of_locks_that_cannot_be_read_is_set_aside_and_never_taken_for_
 async fn with_no_key_nothing_is_asked_and_a_silent_server_is_told_apart() {
     let config = Config::new("locked-silent");
     let service = service(&config, NOWHERE, Limit::standard());
-    assert_eq!(looked(&service, now()).await, Ok(()));
+    assert_eq!(looked(&service, now()).await, Err(Short::Unhanded));
 
     config.write(File::Key, "the-key\n");
     config.write(File::Pins, &format!("{}\n", "ab".repeat(32)));
@@ -325,6 +324,7 @@ fn each_way_a_look_ends_is_said_in_its_own_words() {
     assert!(said(Some(Short::Refused)).contains("will not say"));
     assert!(said(Some(Short::Keyless)).contains("refuses the key"));
     assert!(said(Some(Short::Unkept)).contains("cannot be written"));
+    assert!(said(Some(Short::Unhanded)).contains("no key or no certificate"));
 }
 
 /// The table naming the account `known`, its window closing at `lapses`.

@@ -2,6 +2,7 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
 use axum::extract::{ConnectInfo, State};
@@ -9,21 +10,21 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lemonfiber_ports::sealing::{seal, Bound};
-use lemonfiber_ports::service::{ClaimedAt, Claiming, Declining as _};
+use lemonfiber_ports::service::{ActedOn, ClaimedAt, Claiming, Declining as _};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
 use super::super::looking::looked;
-use super::super::{passed, routes};
+use super::super::routes;
 use super::locking::OWN;
-use super::{now, served, service, Config, Service, NOWHERE};
+use super::{now, passed, served, service, Config, Service, NOWHERE};
 use crate::formats::claim::Claims;
 use crate::formats::decline::{File, Invitation, Refusals, Table, TokenHash, LEAST};
 use crate::formats::server::{ActsOn, Dialect};
-use crate::formats::waiting::Waiting;
+use crate::formats::waiting::{Declining, Waiting};
 use crate::holding::Holding;
 use crate::limit::Limit;
-use crate::locking::NOBODY;
+use crate::locking::{Short, NOBODY};
 
 const SECRET: &str = "the-secret-of-the-link";
 const INTERIM: &str = "bcdfghjkmn";
@@ -93,7 +94,7 @@ const SILENT: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 fn user(house: &House) -> Value {
     with(house, |house| {
         let last = house.signed_in.map(crate::media::iso);
-        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastLoginDate": last})
+        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastActivityDate": last})
     })
 }
 
@@ -677,7 +678,11 @@ async fn a_password_sent_too_often_is_turned_away() {
 
     let path = format!("/invitation/{SECRET}/password");
     let (status, said, _) = ana.sends(&path, &form(MINE, MINE), false).await;
+    let (stranger, _, _) = ana
+        .sends("/invitation/unknown/password", &form(MINE, MINE), false)
+        .await;
 
+    assert_eq!(stranger, StatusCode::OK);
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(said.contains("Wait a minute, then try again."));
     assert_eq!(ana.password(), INTERIM);
@@ -733,4 +738,237 @@ async fn a_log_that_no_longer_reaches_back_declines_nothing() {
 
     assert!(said.contains("Nothing was declined."));
     assert_eq!(ana.policy("IsDisabled"), json!(false));
+}
+
+/// Behind a proxy everybody has one address, so what strangers send there uses up nobody's
+/// invitation.
+#[tokio::test]
+async fn whoever_sends_too_often_keeps_nobody_else_from_their_invitation() {
+    let ana = Invited::new("crowded");
+    let path = "/invitation/unknown/password";
+    for _ in 0..100 {
+        let _ = ana.sends(path, &form("a", "b"), false).await;
+    }
+    let (status, _, _) = ana.sends(path, &form("a", "b"), false).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    assert!(ana.chooses(MINE).await.contains(SET));
+}
+
+/// A browser lets go of the connection when somebody taps twice, or loses the network.
+#[tokio::test]
+async fn a_claim_whose_browser_let_go_is_finished_all_the_same() {
+    let ana = Invited::new("let-go");
+    let held = ana.service.recording.lock().await;
+    let asking = tokio::time::timeout(Duration::from_millis(200), ana.chooses(MINE)).await;
+    assert!(asking.is_err());
+    drop(held);
+
+    let again = ana.chooses("a password of ours").await;
+
+    assert!(again.contains("used already"));
+    assert_eq!(ana.password(), MINE);
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(true));
+    ana.service.settled().await;
+}
+
+/// Every answer on an address that holds a secret is kept by nobody and named to nobody, also
+/// where nothing is served there.
+#[tokio::test]
+async fn every_answer_forbids_keeping_and_naming_its_address() {
+    let ana = Invited::new("headers");
+    for (path, sent, status) in [
+        ("", "x=1", StatusCode::METHOD_NOT_ALLOWED),
+        ("/", "", StatusCode::NOT_FOUND),
+        ("/another", "", StatusCode::NOT_FOUND),
+        ("%ff", "", StatusCode::BAD_REQUEST),
+    ] {
+        let path = format!("/invitation/{SECRET}{path}");
+        let (said, _, headers) = ana.sends(&path, sent, false).await;
+
+        assert_eq!(said, status, "{path}");
+        let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+        assert_eq!(header("cache-control"), Some("no-store"), "{path}");
+        assert_eq!(header("referrer-policy"), Some("no-referrer"), "{path}");
+    }
+}
+
+/// What a browser keeps in its address bar after something was sent opens the page again.
+#[tokio::test]
+async fn the_address_something_was_sent_to_opens_the_page() {
+    let ana = Invited::new("reloaded");
+    for path in ["/password", "/decline"] {
+        let path = format!("/invitation/{SECRET}{path}");
+        let (status, said, _) = ana.sends(&path, "", false).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert!(said.contains("value=\"Ana\""));
+    }
+    assert!(ana.asked().is_empty());
+}
+
+fn declining(ana: &Invited) -> Waiting {
+    let waiting = Waiting::read(&ana.config.read(File::Waiting)).unwrap_or_default();
+    waiting.declining(Declining {
+        token: TokenHash::of(SECRET),
+        account: "known".to_owned(),
+        at: ana.issued,
+    })
+}
+
+/// A stop after a decline was noted, before its account was off or before it was recorded.
+#[tokio::test]
+async fn a_decline_that_was_cut_off_is_finished_at_the_next_look() {
+    for (name, odd, off) in [
+        ("on", Odd::Nothing, false),
+        ("off", Odd::Nothing, true),
+        ("gone", Odd::Gone, false),
+    ] {
+        let ana = Invited::new(&format!("cut-decline-{name}"));
+        with(&ana.house, |house| {
+            house.odd = odd;
+            if let Some(policy) = house.policy.as_object_mut() {
+                policy.insert("IsDisabled".to_owned(), off.into());
+            }
+        });
+        let gone = name == "gone";
+        ana.config.write(File::Waiting, &declining(&ana).written());
+
+        assert_eq!(looked(&ana.service, now()).await, Ok(()), "{name}");
+
+        assert_eq!(ana.policy("IsDisabled"), json!(!gone), "{name}");
+        let refusals = ana.contract().refusals().await.unwrap_or_default();
+        assert_eq!(refusals.first().map(|one| one.at), Some(ana.issued));
+        let waiting = Waiting::read(&ana.config.read(File::Waiting));
+        assert!(waiting.is_ok_and(|waiting| waiting.declining.is_empty()));
+    }
+}
+
+/// A decline is finished once the media server and the disk let it be, and is no decline where
+/// the media server did not take it.
+#[tokio::test]
+async fn a_decline_waits_for_a_server_and_a_record_that_take_it() {
+    let ana = Invited::new("held-decline");
+    let decline = format!("/invitation/{SECRET}/decline");
+    with(&ana.house, |house| house.silent_after = 1);
+    let (_, said, _) = ana.sends(&decline, "x=1", false).await;
+    assert!(said.contains("Nothing was declined."));
+    let waiting = Waiting::read(&ana.config.read(File::Waiting));
+    assert!(waiting.is_ok_and(|waiting| waiting.declining.is_empty()));
+
+    ana.config.write(File::Waiting, &declining(&ana).written());
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Silent));
+    let _ = ana.asked();
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Silent));
+    with(&ana.house, |house| house.silent_after = usize::MAX);
+
+    let blocked = |file: File| ana.config.0.join(format!("{}.writing", file.name()));
+    let _ = std::fs::create_dir(blocked(File::Refusals));
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+    let _ = std::fs::remove_dir(blocked(File::Refusals));
+    let _ = std::fs::create_dir(blocked(File::Waiting));
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+    let _ = std::fs::remove_dir(blocked(File::Waiting));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    let (_, said, _) = ana.sends(&decline, "x=1", false).await;
+    assert!(said.contains("This invitation was declined"));
+}
+
+#[tokio::test]
+async fn nothing_is_declined_that_could_not_be_noted_first() {
+    let ana = Invited::new("unnoted-decline");
+    let blocked = format!("{}.writing", File::Waiting.name());
+    let _ = std::fs::create_dir(ana.config.0.join(blocked));
+
+    let path = format!("/invitation/{SECRET}/decline");
+    let (_, said, _) = ana.sends(&path, "x=1", false).await;
+
+    assert!(said.contains("Nothing was declined."));
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+}
+
+/// Somebody who signed in with their code just before the window closed has the account, also
+/// where the service only looks after it did.
+#[tokio::test]
+async fn a_code_used_just_before_the_window_closed_is_looked_at_before_anything_is_taken_back() {
+    let ana = Invited::by("last-moment", true);
+    let closes = ana.issued + 7_200;
+    with(&ana.house, |house| house.signed_in = Some(closes - 5));
+
+    assert_eq!(looked(&ana.service, closes + 5).await, Ok(()));
+
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+}
+
+/// What was set aside of one media server's accounts is kept while another is acted on, and
+/// the key of the one never goes to the other.
+#[tokio::test]
+async fn a_move_to_another_media_server_and_back_finds_what_was_set_aside() {
+    let ana = Invited::new("moved");
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    let kept = ana.config.read(File::Waiting);
+    assert!(kept.contains("known"));
+    let home = ana.service.settings.jellyfin.to_string();
+    let pins = vec!["ab".repeat(32)];
+    let at = |address: &str| {
+        Some(ActedOn {
+            native: "jellyfin".to_owned(),
+            address: address.to_owned(),
+        })
+    };
+    let holding = ana.contract();
+
+    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
+    assert_eq!(ana.config.read(File::Waiting), "");
+    ana.config.write(File::Waiting, "of the other server");
+    assert!(holding.hold("another", &pins, at(NOWHERE)).await.is_ok());
+    assert_eq!(ana.config.read(File::Waiting), "of the other server");
+
+    assert!(holding.hold("the-key", &pins, at(&home)).await.is_ok());
+    assert_eq!(ana.config.read(File::Waiting), kept);
+}
+
+/// A move that cannot put the records of one server by takes no other server.
+#[tokio::test]
+async fn a_move_whose_key_cannot_be_taken_away_is_refused() {
+    let ana = Invited::new("unmoved");
+    let key = ana.config.0.join(File::Key.name());
+    let _ = std::fs::remove_file(&key);
+    let _ = std::fs::create_dir_all(key.join("held"));
+    let elsewhere = ActedOn {
+        native: "jellyfin".to_owned(),
+        address: NOWHERE.to_owned(),
+    };
+
+    let pins = ["ab".repeat(32)];
+    let moved = ana.contract().hold("another", &pins, Some(elsewhere)).await;
+
+    assert!(moved.is_err());
+    assert_eq!(ana.config.read(File::Server), "");
+}
+
+/// Switched off for a lost device, an account takes no password through its old link, nor where
+/// its code ended or a claim was cut off.
+#[tokio::test]
+async fn an_account_that_is_off_takes_no_password_through_its_link() {
+    let plain = Invited::new("lost");
+    let coded = Invited::with_a_code_used("lost-code", now()).await;
+    for ana in [plain, coded] {
+        with(&ana.house, |house| {
+            if let Some(policy) = house.policy.as_object_mut() {
+                policy.insert("IsDisabled".to_owned(), true.into());
+            }
+        });
+
+        assert!(ana.chooses(MINE).await.contains(SHUT));
+        let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+        assert_eq!(claimed, Some(Claiming::NotOpen));
+
+        assert_eq!(ana.policy("IsDisabled"), json!(true));
+        assert_eq!(ana.password(), INTERIM);
+    }
 }

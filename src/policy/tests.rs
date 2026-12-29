@@ -22,6 +22,8 @@ fn wait(allowed: Option<i64>) -> Wait {
         account: "known".to_owned(),
         allowed,
         opened: true,
+        ours: None,
+        own: false,
         ended: None,
     }
 }

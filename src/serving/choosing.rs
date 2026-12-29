@@ -1,5 +1,7 @@
 //! Choosing a password with an invitation's secret, for the page and the contract alike.
 
+use std::sync::Arc;
+
 use lemonfiber_ports::sealing::{open, Bound};
 
 use super::looking::sought;
@@ -9,9 +11,10 @@ use crate::claiming::{chosen, too_short, Chosen};
 use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{Invitation, Table};
 use crate::formats::{TokenHash, Unreadable};
-use crate::locking::Locking as _;
+use crate::locking::{Locking as _, Short};
 use crate::media::{normalised, MediaServer};
 use crate::policy::{with, ALLOWED};
+use crate::waiting::Noting as _;
 
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
 /// is told instead. The media server is not asked. A record of refusals or lapses that cannot
@@ -47,22 +50,25 @@ pub(super) async fn standing<'a>(
     })
 }
 
-/// The password `wanted` chosen `by` whoever holds `secret`, one at a time.
+/// The password `wanted` chosen `by` whoever holds `secret`, one at a time, in a task of its
+/// own: once begun it is finished, whether or not whoever asked still waits for the answer.
 ///
 /// Everything the secret has to prove is held against the records before the media server is
 /// asked anything. A record that cannot be read changes nothing and is said in the log.
 pub(crate) async fn claimed(
-    service: &Service,
+    service: Arc<Service>,
     by: ChosenAt,
-    (secret, wanted): (&str, &str),
+    (secret, wanted): (String, String),
 ) -> Chosen {
-    let _recording = service.recording.lock().await;
-    let at = now();
-    let came = taken(service, (at, by), (secret, wanted)).await;
-    came.unwrap_or_else(|unreadable| {
-        eprintln!("decline: no password was chosen, because {unreadable}");
-        Chosen::Unchanged
-    })
+    let claiming = tokio::spawn(async move {
+        let _recording = service.recording.lock().await;
+        let came = taken(&service, (now(), by), (&secret, &wanted)).await;
+        came.unwrap_or_else(|unreadable| {
+            eprintln!("decline: no password was chosen, because {unreadable}");
+            Chosen::Unchanged
+        })
+    });
+    claiming.await.unwrap_or(Chosen::Used)
 }
 
 /// [`claimed`], where the caller holds the lock on what is recorded.
@@ -100,8 +106,11 @@ async fn taken(
         );
         return Ok(Chosen::Unchanged);
     };
-    let _ = sought(service, &server, at).await;
-    if !opened(&records, &server, invitation).await? {
+    let silent = matches!(
+        sought(service, &server, at).await,
+        Err(Short::Silent | Short::Keyless)
+    );
+    if silent || !opened(&records, &server, invitation).await? {
         return Ok(Chosen::Unchanged);
     }
     let (came, _) = chosen(
@@ -113,6 +122,8 @@ async fn taken(
         &records,
     )
     .await;
+    let (entered, at) = (records.waiting().await?, now());
+    let _ = records.note(&entered.entered(&token, at)).await;
     let _ = sought(service, &server, at).await;
     Ok(came)
 }

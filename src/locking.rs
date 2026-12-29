@@ -90,6 +90,8 @@ pub(crate) enum Short {
     Keyless,
     /// The media server would not say which accounts it locked.
     Refused,
+    /// The core handed over no media server to act on, or no key for it.
+    Unhanded,
     /// The record could not be written, so nothing more was taken over.
     Unkept,
 }

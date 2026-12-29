@@ -4,11 +4,11 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -30,6 +30,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
 mod answering;
 mod choosing;
+mod declining;
+mod listening;
 mod looking;
 mod recording;
 
@@ -44,6 +46,7 @@ use recording::Records;
 pub(crate) struct Service {
     pub(crate) settings: Settings,
     limiter: Mutex<Limiter>,
+    started: Instant,
     pub(crate) recording: Mutex<()>,
 }
 
@@ -53,8 +56,21 @@ impl Service {
         Arc::new(Self {
             settings,
             limiter: Mutex::new(Limiter::new(limit)),
+            started: Instant::now(),
             recording: Mutex::new(()),
         })
+    }
+
+    /// Whether something sent may be answered, counted against `whose` it is. It is counted by
+    /// how long the service runs, which no clock that is set moves.
+    async fn admits(&self, whose: String) -> bool {
+        let at = self.started.elapsed().as_secs();
+        self.limiter.lock().await.admits(whose, at)
+    }
+
+    /// Wait until what was begun is finished, so a stop cuts nothing off half-way.
+    pub(crate) async fn settled(&self) {
+        let _ = self.recording.lock().await;
     }
 }
 
@@ -65,14 +81,23 @@ pub(crate) const PAGE: &str = "/invitation/{token}";
 const FORM_AT_MOST: usize = 4 * 1024;
 
 /// The routes the service answers: its health, the page, a chosen password and the refusal.
+///
+/// Whoever opens the address something was sent to, which stays in the browser, sees the page.
 pub(crate) fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/health", get(health))
         .route(PAGE, get(answering::shown))
-        .route(&format!("{PAGE}/password"), post(answering::password))
-        .route(&format!("{PAGE}/decline"), post(answering::declined))
+        .route(
+            &format!("{PAGE}/password"),
+            get(answering::shown).post(answering::password),
+        )
+        .route(
+            &format!("{PAGE}/decline"),
+            get(answering::shown).post(answering::declined),
+        )
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(axum::extract::DefaultBodyLimit::max(FORM_AT_MOST))
+        .layer(axum::middleware::map_response(answering::guarded))
         .with_state(service)
 }
 
@@ -80,7 +105,7 @@ pub(crate) fn routes(service: Arc<Service>) -> Router {
 pub(crate) async fn serve(
     at: SocketAddr,
     service: Arc<Service>,
-    stopped: impl std::future::Future<Output = ()> + Send + 'static,
+    stopped: impl std::future::Future<Output = ()>,
 ) -> ExitCode {
     let listener = match TcpListener::bind(at).await {
         Ok(listener) => listener,
@@ -89,11 +114,9 @@ pub(crate) async fn serve(
             return ExitCode::FAILURE;
         }
     };
-    let app = routes(service).into_make_service_with_connect_info::<SocketAddr>();
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stopped)
-        .await
-        .map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS)
+    let bounds = listening::Bounds::household();
+    listening::answering(listener, routes(service), bounds, stopped).await;
+    ExitCode::SUCCESS
 }
 
 /// Whether it is running, and which key it holds: the key's fingerprint, or nothing
@@ -106,39 +129,18 @@ async fn health(State(service): State<Arc<Service>>) -> Json<serde_json::Value> 
     Json(serde_json::json!({ "key": key }))
 }
 
-/// How often the service looks for invitations whose window has closed.
-const PASS: Duration = Duration::from_mins(1);
-
-/// Take back the invitations whose window has closed, once every [`PASS`], for as long
-/// as the service runs.
-pub(crate) async fn lapsing(service: Arc<Service>) {
-    let mut every = tokio::time::interval(PASS);
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        every.tick().await;
-        if !passed(&service, now()).await {
-            eprintln!("decline: invitations were taken back and that could not be recorded");
-        }
-    }
-}
-
-/// One pass over the invitations whose window had closed by `at`, and whether what it
-/// did was recorded.
+/// The invitations whose window had closed by `at` taken back, and whether what that came to
+/// was recorded, where the caller holds the lock on what is recorded.
 ///
-/// The key is read only where something is due, so a pass with nothing to take back
-/// reaches nothing. Where the record of lapses cannot be read, the pass switches off
-/// every account it would take back, removes none, and keeps the record as it is:
-/// writing it afresh would lose what it held, and waiting for it would leave every lapsed
-/// invitation claimable. Where the core's table, the claims or the record of waiting accounts
-/// cannot be read, whose accounts these are is not known, so nothing is taken back. Where the record of refusals cannot be read, or one was ever set
-/// aside, which invitations were declined is not known, and a declined one is never
-/// removed: the pass switches off and removes none, and records what it did.
-pub(crate) async fn passed(service: &Service, at: u64) -> bool {
-    let _recording = service.recording.lock().await;
-    took_back(service, at).await
-}
-
-/// [`passed`], where the caller holds the lock on what is recorded.
+/// The key is read only where something is due, so where nothing is to be taken back nothing is
+/// reached. Where the record of lapses cannot be read, every account that would be taken back
+/// is switched off, none is removed, and the record stays as it is: writing it afresh would
+/// lose what it held, and waiting for it would leave every lapsed invitation claimable. Where
+/// the core's table, the claims or the record of waiting accounts cannot be read, whose
+/// accounts these are is not known, so nothing is taken back. Where the record of refusals
+/// cannot be read, or one was ever set aside, which invitations were declined is not known, and
+/// a declined one is never removed: they are switched off and none removed, and what was done is
+/// recorded.
 async fn took_back(service: &Service, at: u64) -> bool {
     let config = &service.settings.config;
     let records = Records(config);

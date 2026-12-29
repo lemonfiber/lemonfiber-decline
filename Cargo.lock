@@ -854,6 +854,8 @@ dependencies = [
  "async-trait",
  "axum",
  "base64",
+ "hyper",
+ "hyper-util",
  "jiff",
  "lemonfiber-adapter-kit",
  "lemonfiber-contract",

@@ -17,6 +17,8 @@ path = "src/main.rs"
 async-trait = "0.1"
 base64 = "0.23"
 axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "json"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful", "service", "tokio"] }
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 # The contract it speaks and the kit that serves it, from the core at the commit the
 # train releases this build with (ADR-0033).

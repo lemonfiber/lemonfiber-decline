@@ -108,7 +108,7 @@ pub(crate) async fn chosen(
                     "decline: no password was set and the record says one was begun, so that \
                      invitation counts as used"
                 );
-                (why, begun)
+                (Chosen::Used, begun)
             }
         }
     }
@@ -128,11 +128,8 @@ async fn claimable(invitation: &Invitation, server: &impl Server) -> Result<Stri
         Err(_) => return Err(Chosen::Unchanged),
     };
     let same = account.id.as_deref().map(normalised) == Some(normalised(&invitation.account));
-    if !same || account.administrator || account.disabled || account.signed_in_by == By::Another {
+    if !same || account.administrator || account.disabled || account.signed_in_by != By::Own {
         return Err(Chosen::NotOpen);
-    }
-    if account.signed_in_by == By::Nobody {
-        return Err(Chosen::Unchanged);
     }
     account.name.ok_or(Chosen::Unchanged)
 }

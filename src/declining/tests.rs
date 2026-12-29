@@ -1,9 +1,11 @@
 use std::sync::Mutex;
 
-use crate::formats::decline::{Invitation, Refusal, Refusals, Table, TokenHash, LEAST};
+use crate::formats::decline::{
+    Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+};
 use serde_json::{json, Value};
 
-use super::{decline, standing, On, Standing};
+use super::{declinable, standing, switched_off, On, Standing};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
@@ -24,7 +26,7 @@ impl Fake {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
                 signed_in_by: By::Own,
-                signed_in: None,
+                last_in: None,
                 seen: false,
                 administrator,
                 disabled,
@@ -89,11 +91,13 @@ fn stands(token: &str, now: u64, refusals: &Refusals) -> Standing {
     let on = On {
         table: &table(),
         refusals,
+        lapses: &Lapses::default(),
         claims: &Claims::default(),
     };
-    standing(token, now, &on)
+    standing(&TokenHash::of(token), now, &on)
 }
 
+/// What declining comes to, and the refusals as they then stand.
 async fn declines(
     token: &str,
     now: u64,
@@ -103,9 +107,61 @@ async fn declines(
     let on = On {
         table: &table(),
         refusals,
+        lapses: &Lapses::default(),
         claims: &Claims::default(),
     };
-    decline(token, now, &on, server).await
+    let token = TokenHash::of(token);
+    match declinable(&token, now, &on, server).await {
+        Err(standing) => (standing, refusals.clone()),
+        Ok((invitation, account)) => {
+            let id = invitation.account.clone();
+            if !switched_off(&id, account, server).await {
+                return (Standing::Silent, refusals.clone());
+            }
+            let refusal = Refusal {
+                token,
+                account: id,
+                at: now,
+            };
+            (Standing::Declined, refusals.clone().with(refusal))
+        }
+    }
+}
+
+/// An invitation that was taken back is over, whatever the clock says since.
+#[test]
+fn an_invitation_that_was_taken_back_is_not_open_again() {
+    let lapses = Lapses::default().with(Lapse {
+        token: TokenHash::of("token"),
+        account: "8c7a".to_owned(),
+        name: "Ana".to_owned(),
+        issued: 1_000,
+        at: 2_000,
+        outcome: Outcome::Left(Left::Claimed),
+    });
+    let on = On {
+        table: &table(),
+        refusals: &Refusals::default(),
+        lapses: &lapses,
+        claims: &Claims::default(),
+    };
+
+    let stands = standing(&TokenHash::of("token"), 1_500, &on);
+
+    assert_eq!(stands, Standing::NoLongerOpen);
+}
+
+#[tokio::test]
+async fn an_account_answered_for_under_another_id_is_not_declined() {
+    let mut server = Fake::holding(false, false);
+    if let Ok(Some(account)) = server.account.as_mut() {
+        account.id = Some("another".to_owned());
+    }
+
+    let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
+
+    assert_eq!(said, Standing::Silent);
+    assert!(server.disabled().is_empty());
 }
 
 /// An invitation a password was chosen with, or begun to be, is used, also once its window
@@ -124,10 +180,14 @@ fn an_invitation_somebody_chose_a_password_with_is_used() {
         let on = On {
             table: &table(),
             refusals: &Refusals::default(),
+            lapses: &Lapses::default(),
             claims: &claims,
         };
 
-        assert_eq!(standing("token", now, &on), Standing::Accepted);
+        assert_eq!(
+            standing(&TokenHash::of("token"), now, &on),
+            Standing::Accepted
+        );
     }
 }
 

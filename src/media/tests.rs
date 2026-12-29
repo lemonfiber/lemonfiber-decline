@@ -75,6 +75,24 @@ fn an_account_says_whether_jellyfin_another_provider_or_nobody_signs_it_in() {
     assert_eq!(by(json!(nobody)), Some(By::Nobody));
 }
 
+/// Jellyfin 10.11 writes a sign-in down as the last activity alone.
+#[test]
+fn somebody_was_last_in_an_account_at_the_later_of_the_two_moments_named() {
+    let last_in = |login: Value, activity: Value| {
+        account(
+            &json!({"LastLoginDate": login, "LastActivityDate": activity,
+            "Policy": {"IsAdministrator": false}}),
+        )
+        .and_then(|one| one.last_in)
+    };
+    let (early, late) = ("2026-10-03T10:00:00Z", "2026-10-03T11:00:00Z");
+
+    assert_eq!(last_in(json!(null), json!(null)), None);
+    assert_eq!(last_in(json!(null), json!(late)), seconds(late));
+    assert_eq!(last_in(json!(late), json!(early)), seconds(late));
+    assert_eq!(last_in(json!(early), json!("one day")), Some(u64::MAX));
+}
+
 #[test]
 fn an_account_signed_in_to_or_used_has_been_seen_and_one_neither_has_not() {
     let policy = json!({"IsAdministrator": false});

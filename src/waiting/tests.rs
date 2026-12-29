@@ -24,7 +24,7 @@ const NOW: u64 = 1_500;
 struct House {
     policy: Mutex<Option<Value>>,
     administrator: bool,
-    signed_in: Option<u64>,
+    last_in: Option<u64>,
     moved: Result<bool, Not>,
     reading: Mutex<Result<(), Not>>,
     writing: Mutex<Result<(), Not>>,
@@ -43,7 +43,7 @@ impl House {
         Self {
             policy: Mutex::new(Some(json!({PROVIDER: OWN, ALLOWED: 5, DISABLED: false}))),
             administrator: false,
-            signed_in: None,
+            last_in: None,
             moved: Ok(false),
             reading: Mutex::new(Ok(())),
             writing: Mutex::new(Ok(())),
@@ -55,7 +55,7 @@ impl House {
     /// The same, somebody having signed in with its code.
     fn code_used() -> Self {
         Self {
-            signed_in: Some(1_400),
+            last_in: Some(1_400),
             ..Self::invited()
         }
     }
@@ -126,8 +126,8 @@ impl Locking for House {
                 .get(PROVIDER)
                 .and_then(Value::as_str)
                 .map_or(By::Own, By::named),
-            signed_in: self.signed_in,
-            seen: self.signed_in.is_some(),
+            last_in: self.last_in,
+            seen: self.last_in.is_some(),
             administrator: self.administrator,
             disabled: policy.get(DISABLED) == Some(&json!(true)),
             policy,
@@ -229,6 +229,14 @@ impl Books {
         self
     }
 
+    fn begun(self) -> Self {
+        let mut books = self.claimed();
+        for claim in &mut books.claims.claims {
+            claim.finished = false;
+        }
+        books
+    }
+
     fn declined(mut self) -> Self {
         self.refusals = self.refusals.with(Refusal {
             token: TokenHash::of("secret"),
@@ -277,7 +285,7 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
     let (waiting, _) = house.look(&books, waiting).await;
     assert!(house.happened().is_empty());
 
-    house.signed_in = Some(1_400);
+    house.last_in = Some(1_400);
     let (waiting, _) = house.look(&books, waiting).await;
     assert_eq!(house.happened(), ["note 1 ended", "write -1 nobody"]);
     assert_eq!(waiting.used.first().map(|used| used.at), Some(1_400));
@@ -295,9 +303,9 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
 /// readable moment for is taken as one just now.
 #[tokio::test]
 async fn only_a_sign_in_after_the_invitation_was_made_uses_its_code() {
-    for (signed_in, used) in [(ISSUED, None), (u64::MAX, Some(NOW))] {
+    for (last_in, used) in [(ISSUED, None), (u64::MAX, Some(NOW))] {
         let house = House {
-            signed_in: Some(signed_in),
+            last_in: Some(last_in),
             ..House::invited()
         };
 
@@ -355,6 +363,11 @@ async fn a_password_set_at_the_media_server_itself_is_no_code() {
 
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
     assert!(waiting.used.is_empty());
+    let _ = house.happened();
+    put(&house.reading, Err(Not::Answered));
+    let (waiting, ended) = house.look(&Books::offering(true), waiting).await;
+    assert_eq!(ended, Ok(()));
+    put(&house.reading, Ok(()));
 
     let taken_up = Books::offering(true).lapsed(Outcome::Left(Left::Claimed));
     let (waiting, _) = house.look(&taken_up, waiting).await;
@@ -476,7 +489,7 @@ async fn an_account_switched_off_or_moved_while_it_waits_is_left_alone() {
         let books = Books::offering(true);
         let (waiting, _) = house.look(&books, Waiting::default()).await;
         house.set(field, value);
-        house.signed_in = Some(1_400);
+        house.last_in = Some(1_400);
         let _ = house.happened();
 
         let (waiting, _) = house.look(&books, waiting).await;
@@ -549,4 +562,89 @@ async fn on_emby_a_code_is_ended_and_nothing_else_written() {
     let waiting = look(&Books::offering(true).claimed(), waiting).await;
     assert_eq!(house.field("LockedOutDate"), Some(json!(0)));
     assert!(waiting.kept.is_empty());
+}
+
+/// Whether the password somebody began to choose took is not known, so the code may still open
+/// the account: it ends, used or not, and stays ended.
+#[tokio::test]
+async fn a_claim_cut_off_never_leaves_a_code_working() {
+    for (house, used) in [(House::code_used(), 1), (House::invited(), 0)] {
+        let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+        house.set(PROVIDER, json!(OWN));
+
+        let begun = Books::offering(true).begun();
+        let (waiting, _) = house.look(&begun, waiting).await;
+        assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+        assert_eq!(waiting.used.len(), used);
+
+        let lapsed = begun.lapsed(Outcome::Left(Left::Claimed));
+        let (waiting, _) = house.look(&lapsed, waiting).await;
+        assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+        assert!(waiting.kept.is_empty());
+    }
+}
+
+/// With no code there is nothing anybody could still type.
+#[tokio::test]
+async fn a_claim_cut_off_with_no_code_gives_the_number_back() {
+    let house = House::invited();
+    let books = Books::offering(false);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+
+    let (waiting, _) = house.look(&books.begun(), waiting).await;
+
+    assert_eq!(house.field(ALLOWED), Some(json!(5)));
+    assert!(waiting.kept.is_empty());
+}
+
+/// A sign-in of this service itself, made for a claim that came to nothing, uses no code.
+#[tokio::test]
+async fn a_sign_in_of_the_services_own_uses_no_code() {
+    let mut house = House::invited();
+    let books = Books::offering(true);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    house.last_in = Some(1_400);
+
+    let ours = waiting.entered(&TokenHash::of("secret"), 1_400);
+    let (waiting, _) = house.look(&books, ours).await;
+    assert!(waiting.used.is_empty());
+
+    house.last_in = Some(1_401);
+    let (waiting, _) = house.look(&books, waiting).await;
+    assert_eq!(waiting.used.first().map(|used| used.at), Some(1_401));
+}
+
+/// A look between the core making an account ready again and handing the new invitation over
+/// shuts it once more. The new invitation opens it.
+#[tokio::test]
+async fn an_account_shut_under_an_earlier_invitation_is_opened_for_the_next() {
+    let house = House::code_used();
+    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+    let again = Books {
+        table: Table::of(LEAST, vec![invitation("another", false)]),
+        ..Books::default()
+    };
+
+    put(&house.writing, Err(Not::Given));
+    let (waiting, _) = house.look(&again, waiting).await;
+    put(&house.writing, Ok(()));
+    assert!(waiting.of(&TokenHash::of("another")).is_none());
+
+    let mut lost = waiting.clone();
+    for wait in &mut lost.kept {
+        if let Some(ended) = wait.ended.as_mut() {
+            ended.provider = None;
+        }
+    }
+    let (lost, _) = house.look(&again, lost).await;
+    assert!(lost.of(&TokenHash::of("another")).is_none());
+
+    let (waiting, _) = house.look(&again, waiting).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+    let kept = waiting.of(&TokenHash::of("another"));
+    assert_eq!(
+        kept.map(|wait| (wait.allowed, wait.opened)),
+        Some((Some(5), true))
+    );
 }

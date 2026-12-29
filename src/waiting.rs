@@ -42,12 +42,18 @@ pub(crate) trait Noting {
 /// How an account that waited stands with its invitation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Over {
-    /// The invitation, made at `issued`, is still open, or its end not recorded yet; `code`
-    /// where its password is a one-time code.
-    Not { issued: u64, code: bool },
+    /// The invitation, made at `issued`, is still open, or its end not recorded yet.
+    Not {
+        /// When it was made.
+        issued: u64,
+        /// Whether its password is a one-time code.
+        code: bool,
+        /// Whether somebody began to choose a password and whether that took is not known.
+        begun: bool,
+    },
     /// Its person chose a password, so what signs them in is given back.
     Claimed,
-    /// It ended with nobody having chosen one, so a code that was used stays ended.
+    /// It ended with nobody having chosen one, so a code that ended stays ended.
     Closed,
 }
 
@@ -99,8 +105,13 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         }
         for wait in self.waiting.kept.clone() {
             match self.over(&wait) {
-                Over::Not { issued, code } => self.kept_open(wait, issued, code).await?,
+                Over::Not {
+                    issued,
+                    code,
+                    begun,
+                } => self.kept_open(wait, (issued, code, begun)).await?,
                 Over::Claimed => {}
+                Over::Closed if self.needed(&wait) => {}
                 Over::Closed => self.put_back(&wait, false).await?,
             }
         }
@@ -108,36 +119,51 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     }
 
     /// How the invitation `wait` waits under stands.
+    ///
+    /// A claim that was begun and not finished may have left the one-time code in place, so it
+    /// gives nothing back where there was one.
     fn over(&self, wait: &Wait) -> Over {
-        if self.known.claims.of(&wait.token).is_some() {
+        let row = self.known.table.find(&wait.token);
+        let code = row.is_some_and(|row| row.code) || wait.ended.is_some();
+        let claim = self.known.claims.of(&wait.token);
+        if claim.is_some_and(|claim| claim.finished || !code) {
             return Over::Claimed;
         }
+        let lapse = self.known.lapses.of(&wait.token);
         if self.known.refusals.of(&wait.token).is_some() {
             return Over::Closed;
         }
-        match self.known.lapses.of(&wait.token).map(|lapse| lapse.outcome) {
-            Some(Outcome::Left(Left::Claimed)) if wait.ended.is_none() => Over::Claimed,
-            Some(_) => Over::Closed,
-            None => {
-                let row = self.known.table.find(&wait.token);
-                row.map_or(Over::Closed, |row| Over::Not {
-                    issued: row.issued,
-                    code: row.code,
-                })
-            }
+        match (lapse.map(|lapse| lapse.outcome), row) {
+            (Some(Outcome::Left(Left::Claimed)), _) if wait.ended.is_none() => Over::Claimed,
+            (None, Some(row)) => Over::Not {
+                issued: row.issued,
+                code,
+                begun: claim.is_some(),
+            },
+            _ => Over::Closed,
         }
     }
 
-    /// Whether `invitation` is one whose account does not wait yet and has to.
+    /// Whether `invitation` is one whose account does not wait yet and has to. One with a code
+    /// has to also after its window closed, until that was acted on: somebody may have signed in
+    /// with it while nobody looked.
     fn opens(&self, invitation: &Invitation) -> bool {
         let known = self.known;
-        invitation.open_at(self.now)
-            && (invitation.code || self.dialect.limits_accounts())
+        (invitation.code || (invitation.open_at(self.now) && self.dialect.limits_accounts()))
             && self.waiting.of(&invitation.token).is_none()
             && known.claims.of(&invitation.token).is_none()
             && known.refusals.of(&invitation.token).is_none()
             && known.lapses.of(&invitation.token).is_none()
             && known.locks.aside(&invitation.account).is_none()
+    }
+
+    /// Whether what `wait` kept of a code that ended is still needed to open its account for the
+    /// next invitation.
+    fn needed(&self, wait: &Wait) -> bool {
+        let next = |row: &Invitation| {
+            normalised(&row.account) == normalised(&wait.account) && self.opens(row)
+        };
+        wait.ended.is_some() && self.known.table.invitations.iter().any(next)
     }
 
     /// The account `id` as the server answers it, where it is one that may be written.
@@ -169,29 +195,55 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     }
 
     /// The account of `invitation` recorded as one that waits, with what it allowed.
+    ///
+    /// Where the code of an earlier invitation of the same account ended, this service may have
+    /// shut the account after the core made it ready for this one, so it is opened first: until
+    /// then the earlier one stays on record.
     async fn begun(&mut self, invitation: &Invitation) -> Result<(), Short> {
-        let account = self.read(&invitation.account).await?;
-        let Some(account) = account.filter(|one| !one.disabled && one.signed_in_by == By::Own)
-        else {
+        let id = &invitation.account;
+        let Some(account) = self.read(id).await?.filter(|one| !one.disabled) else {
             return Ok(());
         };
-        let before = self.waiting.about(&invitation.account);
-        let before = before.and_then(|wait| wait.allowed);
+        let before = self.waiting.about(id).cloned();
+        let ended = before.as_ref().and_then(|wait| wait.ended.as_ref());
+        let provider = ended.and_then(|ended| ended.provider.as_deref());
+        if ended.is_some() && self.dialect.is_shut(&account.policy) {
+            let Some(policy) = self.dialect.opened(&account.policy, provider) else {
+                return Ok(());
+            };
+            if !self.write(id, policy).await? {
+                return Ok(());
+            }
+        } else if account.signed_in_by != By::Own {
+            return Ok(());
+        }
         let wait = Wait {
             token: invitation.token.clone(),
-            account: invitation.account.clone(),
-            allowed: self.dialect.allowed(&account.policy, before),
+            account: id.clone(),
+            allowed: self
+                .dialect
+                .allowed(&account.policy, before.and_then(|wait| wait.allowed)),
             opened: false,
+            ours: None,
+            own: false,
             ended: None,
         };
         self.noted(self.waiting.clone().with(wait)).await
     }
 
-    /// The account of `wait` kept open to its person: wrong passwords lock nothing, and a
-    /// one-time code opens it no more once somebody signed in with it.
-    async fn kept_open(&mut self, mut wait: Wait, issued: u64, code: bool) -> Result<(), Short> {
-        if wait.opened && (!code || wait.ended.is_some()) {
+    /// The account of `wait` kept open to its person: wrong passwords lock nothing, and the
+    /// one-time code of an invitation made at `issued` opens it no more once somebody signed in
+    /// with it, or `begun` to choose a password and may have.
+    async fn kept_open(
+        &mut self,
+        mut wait: Wait,
+        (issued, code, begun): (u64, bool, bool),
+    ) -> Result<(), Short> {
+        if wait.ended.is_some() {
             return self.shut(&wait).await;
+        }
+        if wait.opened && (!code || wait.own) {
+            return Ok(());
         }
         let account = self.read(&wait.account).await?;
         let Some(account) = account.filter(|account| !account.disabled) else {
@@ -206,17 +258,17 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             wait.opened = true;
             self.noted(self.waiting.clone().with(wait.clone())).await?;
         }
-        if !code {
+        let since = wait.ours.unwrap_or_default().max(issued);
+        let used = account.last_in.filter(|at| *at > since);
+        if !code || (used.is_none() && !begun) || account.signed_in_by != By::Own {
             return Ok(());
         }
-        let Some(at) = account.signed_in.filter(|at| *at > issued) else {
-            return Ok(());
-        };
-        if account.signed_in_by != By::Own || self.own_password(&wait, issued).await? {
-            return Ok(());
+        if self.own_password(&wait, issued).await? {
+            wait.own = true;
+            return self.noted(self.waiting.clone().with(wait)).await;
         }
         wait.ended = Some(Ended {
-            at: at.min(self.now),
+            used: used.map(|at| at.min(self.now)),
             provider: self.dialect.signs_in(&account.policy),
         });
         self.noted(self.waiting.clone().with(wait.clone())).await?;
@@ -232,12 +284,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         }
     }
 
-    /// No password opening the account of `wait` where its one-time code ended, whatever was
-    /// written to it since.
+    /// No password opening the account of `wait`, whose one-time code ended, whatever was written
+    /// to it since.
     async fn shut(&self, wait: &Wait) -> Result<(), Short> {
-        if wait.ended.is_none() {
-            return Ok(());
-        }
         let account = self.read(&wait.account).await?;
         let open = |one: &Account| !one.disabled && !self.dialect.is_shut(&one.policy);
         let Some(account) = account.filter(open) else {
@@ -259,7 +308,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             Err(Not::Given) => return Ok(()),
             Err(not) => return Err(Short::of(not).unwrap_or(Short::Silent)),
         };
-        if let Some(account) = read {
+        let same = |account: &Account| {
+            account.id.as_deref().map(normalised) == Some(normalised(&wait.account))
+        };
+        if let Some(account) = read.filter(same) {
             let shut = wait.ended.is_some() && !claimed;
             let limited = self
                 .dialect

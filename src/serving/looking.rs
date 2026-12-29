@@ -64,6 +64,10 @@ pub(super) const fn said(ended: Option<Short>) -> &'static str {
             "the media server answers and will not say which accounts it locked, so no new one is \
              let in again"
         }
+        Some(Short::Unhanded) => {
+            "no key or no certificate pin is held for the media server, so no invitation is taken \
+             back, no one-time code ends and no locked account is let in again"
+        }
         Some(Short::Unkept) => {
             "the record of locked accounts cannot be written, so none is let in again"
         }
@@ -77,27 +81,37 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
     let _recording = service.recording.lock().await;
     match media_server(&service.settings).await {
         Some(server) => sought(service, &server, at).await,
-        None => Ok(()),
+        None => Err(Short::Unhanded),
     }
 }
 
 /// [`looked`] on `server`, where the caller holds the lock on what is recorded. A media server
 /// that lifts its own locks is asked for none.
+///
+/// A decline that was cut off is finished first. Whether a one-time code was used is looked at
+/// before any invitation is taken back, and none is while the media server does not answer:
+/// an account somebody opened with its code is theirs. Invitations are taken back before any
+/// lock is taken over, so none whose window has closed is let in again.
 pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let config = &service.settings.config;
+    let records = Records(config);
+    let waited = match super::declining::finished(&records, server, at).await {
+        Ok(()) => waited(config, server, at).await,
+        cut => cut,
+    };
+    if let Err(short @ (Short::Silent | Short::Keyless)) = waited {
+        if let Ok(locks) = records.locks().await {
+            let _ = records.keep(&locks.answered(false, at)).await;
+        }
+        return Err(short);
+    }
     if !super::took_back(service, at).await {
         eprintln!("decline: invitations were taken back and that could not be recorded");
     }
-    let locks = if server.dialect == Dialect::Jellyfin {
-        locks_sought(&service.settings.config, server, at).await
-    } else {
-        Ok(())
-    };
-    match locks {
-        Err(short @ (Short::Silent | Short::Keyless)) => Err(short),
-        locks => waited(&service.settings.config, server, at)
-            .await
-            .and(locks),
+    if server.dialect == Dialect::Jellyfin {
+        locks_sought(config, server, at).await?;
     }
+    waited
 }
 
 /// Whose invitation is open kept open to them, and each one-time code used ended.
@@ -141,8 +155,7 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
 /// The accounts the media server locked looked for, and each carried on.
 ///
 /// A record that cannot be read is set aside and never taken for an empty one; where it
-/// cannot be set aside, no lock is taken over. Invitations whose window has closed are taken
-/// back first, so none is let in again in the minute before that would happen.
+/// cannot be set aside, no lock is taken over.
 async fn locks_sought(config: &Path, server: &MediaServer, at: u64) -> Result<(), Short> {
     let records = Records(config);
     let locks = match records.locks().await {
@@ -165,7 +178,10 @@ async fn locks_sought(config: &Path, server: &MediaServer, at: u64) -> Result<()
     for line in passed_by(&before, &locks) {
         eprintln!("decline: {line}");
     }
-    let answered = !matches!(ended, Err(Short::Silent | Short::Keyless | Short::Refused));
+    let answered = !matches!(
+        ended,
+        Err(Short::Silent | Short::Keyless | Short::Refused | Short::Unhanded)
+    );
     let noted = locks.clone().answered(answered, at);
     if noted != locks && !records.keep(&noted).await {
         return Err(Short::Unkept);

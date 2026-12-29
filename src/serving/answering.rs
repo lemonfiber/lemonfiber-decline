@@ -15,13 +15,11 @@ use serde::Deserialize;
 
 use super::choosing::claimed;
 use super::recording::Records;
-use super::{fresh, media_server, now, Service};
+use super::{now, Service};
 use crate::claiming::Chosen;
-use crate::declining::{decline, standing, On, Standing};
+use crate::declining::{standing, On, Standing};
 use crate::formats::claim::ChosenAt;
-use crate::formats::decline::{File, Refusals, Table};
-use crate::formats::Unreadable;
-use crate::locking::Beneath;
+use crate::formats::TokenHash;
 use crate::page::{page, Asked, Said, Wrong};
 
 /// The password somebody chose, typed twice.
@@ -33,31 +31,53 @@ pub(super) struct Typed {
     again: String,
 }
 
-/// Where the invitation `token` opens stands, with the table it is in, or why that cannot be
-/// told. Where the record of refusals cannot be read it reads as open: a declined account is
-/// switched off, so no password is chosen for it, and the next refusal starts a fresh record.
-async fn stands(service: &Service, token: &str) -> Result<(Standing, Table), Unreadable> {
+/// The name of whom the open invitation `token` opens is for and the fewest characters their
+/// password may have, or what to say instead.
+///
+/// Where something is sent, `from` is whose it counts against: the invitation's own where the
+/// secret is one of the table, so nobody else uses that up, and otherwise the sender's.
+///
+/// Where the record of refusals or lapses cannot be read it reads as open: an account that was
+/// declined or taken back is switched off, so no password is chosen for it, and the next
+/// refusal starts a fresh record.
+async fn asked(
+    service: &Service,
+    token: &str,
+    from: Option<SocketAddr>,
+) -> Result<(String, u32), Said<'static>> {
     let records = Records(&service.settings.config);
-    let table = records.table().await?;
+    let hash = TokenHash::of(token);
+    let table = records.table().await;
+    if let Some(from) = from {
+        let known = table
+            .as_ref()
+            .is_ok_and(|table| table.find(&hash).is_some());
+        let whose = if known {
+            hash.as_str().to_owned()
+        } else {
+            from.ip().to_string()
+        };
+        if !service.admits(whose).await {
+            return Err(Said::Limited);
+        }
+    }
+    let told = match (table, records.claims().await) {
+        (Ok(table), Ok(claims)) => Ok((table, claims)),
+        (Err(unreadable), _) | (_, Err(unreadable)) => Err(unreadable),
+    };
+    let (table, claims) = told.map_err(|unreadable| {
+        eprintln!("decline: an invitation was not answered, because {unreadable}");
+        Said::Untold
+    })?;
     let on = On {
         table: &table,
         refusals: &records.refusals().await.unwrap_or_default(),
-        claims: &records.claims().await?,
+        lapses: &records.lapses().await.unwrap_or_default(),
+        claims: &claims,
     };
-    let standing = standing(token, now(), &on);
-    Ok((standing, table))
-}
-
-/// The page to choose a password on, for the invitation `token` opens, or what to say instead
-/// of it.
-async fn asked(service: &Service, token: &str) -> Result<(String, u32), Said<'static>> {
-    match stands(service, token).await {
-        Ok((Standing::Open(name), table)) => Ok((name, table.least)),
-        Ok((standing, _)) => Err(Said::Standing(standing)),
-        Err(unreadable) => {
-            eprintln!("decline: an invitation was not answered, because {unreadable}");
-            Err(Said::Untold)
-        }
+    match standing(&hash, now(), &on) {
+        Standing::Open(name) => Ok((name, table.least)),
+        standing => Err(Said::Standing(standing)),
     }
 }
 
@@ -76,7 +96,7 @@ pub(super) async fn shown(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    match asked(&service, &token).await {
+    match asked(&service, &token, None).await {
         Ok((name, least)) => answer(
             StatusCode::OK,
             &Said::Asked(Asked {
@@ -87,7 +107,7 @@ pub(super) async fn shown(
                 wrong: None,
             }),
         ),
-        Err(said) => answer(StatusCode::OK, &said),
+        Err(said) => said.into_response(),
     }
 }
 
@@ -99,16 +119,13 @@ pub(super) async fn password(
     headers: HeaderMap,
     typed: Result<Form<Typed>, FormRejection>,
 ) -> Response {
-    if !service.limiter.lock().await.admits(from.ip(), now()) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, &Said::Limited);
-    }
-    let (name, least) = match asked(&service, &token).await {
+    let (name, least) = match asked(&service, &token, Some(from)).await {
         Ok(open) => open,
-        Err(said) => return answer(StatusCode::OK, &said),
+        Err(said) => return said.into_response(),
     };
     let typed = typed.map(|Form(typed)| typed).unwrap_or_default();
     let wrong = if typed.password == typed.again {
-        match claimed(&service, ChosenAt::Page, (&token, &typed.password)).await {
+        match claimed(service, ChosenAt::Page, (token.clone(), typed.password)).await {
             Chosen::Claimed => return answer(StatusCode::OK, &Said::Chosen(name)),
             Chosen::Used => return answer(StatusCode::OK, &Said::Standing(Standing::Accepted)),
             Chosen::NotOpen => {
@@ -138,11 +155,10 @@ pub(super) async fn declined(
     ConnectInfo(from): ConnectInfo<SocketAddr>,
     Path(token): Path<String>,
 ) -> Response {
-    if !service.limiter.lock().await.admits(from.ip(), now()) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, &Said::Limited);
+    if let Err(said) = asked(&service, &token, Some(from)).await {
+        return said.into_response();
     }
-    let _recording = service.recording.lock().await;
-    match turned_down(&service, &token, now()).await {
+    match super::declining::declined(service, token).await {
         Ok(standing) => answer(StatusCode::OK, &Said::Standing(standing)),
         Err(unreadable) => {
             eprintln!("decline: no invitation was declined, because {unreadable}");
@@ -151,72 +167,28 @@ pub(super) async fn declined(
     }
 }
 
-/// The invitation `token` opens declined at `at` and recorded, where the caller holds the lock
-/// on what is recorded.
-///
-/// Where the record of refusals held cannot be read, it is set aside and a fresh one started,
-/// so what it held is kept and the core reads this refusal.
-async fn turned_down(service: &Service, token: &str, at: u64) -> Result<Standing, Unreadable> {
-    let config = &service.settings.config;
-    let records = Records(config);
-    let (table, claims, waiting) = (
-        records.table().await?,
-        records.claims().await?,
-        records.waiting().await?,
-    );
-    let (refusals, unread) = match records.refusals().await {
-        Ok(refusals) => (refusals, None),
-        Err(unreadable) => (Refusals::default(), Some(unreadable)),
-    };
-    let on = On {
-        table: &table,
-        refusals: &refusals,
-        claims: &claims,
-    };
-    let open = standing(token, at, &on);
-    if !matches!(open, Standing::Open(_)) {
-        return Ok(open);
-    }
-    let Some(server) = media_server(&service.settings).await else {
-        return Ok(Standing::Refused);
-    };
-    let locks = records.locks().await.unwrap_or_default();
-    let server = Beneath {
-        server: &server,
-        locks: &locks,
-        waiting: &waiting,
-    };
-    let (standing, after) = decline(token, at, &on, &server).await;
-    if standing == Standing::Declined && !recorded(&records, unread, &after, at).await {
-        eprintln!("decline: the account was disabled and the refusal could not be recorded");
-    }
-    Ok(standing)
-}
-
-/// Record `refusals`, and whether they were recorded. Where the record held is `unread`, it is
-/// set aside first; where it cannot be set aside, it is kept as it is and nothing is written
-/// over it.
-async fn recorded(
-    records: &Records<'_>,
-    unread: Option<Unreadable>,
-    refusals: &Refusals,
-    at: u64,
-) -> bool {
-    if let Some(unreadable) = unread {
-        if !fresh(records.0, File::Refusals, &unreadable, at).await {
-            return false;
-        }
-    }
-    records.write(File::Refusals, &refusals.written()).await
-}
-
-/// A page, with the headers that keep it from being framed, stored, named to another site or
-/// used to load anything.
+/// The page for what is `said`.
 fn answer(status: StatusCode, said: &Said<'_>) -> Response {
-    let mut response = (status, page(said)).into_response();
+    let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
+    (status, kind, page(said)).into_response()
+}
+
+impl IntoResponse for Said<'_> {
+    fn into_response(self) -> Response {
+        let status = if matches!(self, Self::Limited) {
+            StatusCode::TOO_MANY_REQUESTS
+        } else {
+            StatusCode::OK
+        };
+        answer(status, &self)
+    }
+}
+
+/// `response` with the headers that keep an address holding a secret from being stored, named
+/// to another site, framed or used to load anything, whatever was answered there.
+pub(super) async fn guarded(mut response: Response) -> Response {
     let headers = response.headers_mut();
     for (name, value) in [
-        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
         (header::CACHE_CONTROL, "no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
         (header::X_FRAME_OPTIONS, "DENY"),

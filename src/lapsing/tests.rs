@@ -27,7 +27,7 @@ impl Fake {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
                 signed_in_by: By::Own,
-                signed_in: None,
+                last_in: None,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -467,8 +467,10 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
         account: "8c7a".to_owned(),
         allowed: Some(5),
         opened: true,
+        ours: None,
+        own: false,
         ended: Some(Ended {
-            at: 1_500,
+            used: Some(1_500),
             provider: None,
         }),
     });

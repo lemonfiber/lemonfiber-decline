@@ -9,11 +9,11 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::super::looking::looked;
-use super::super::passed;
 use super::locking::OWN;
-use super::{asked, now, served, service, Config, Service};
+use super::{asked, now, passed, served, service, Config, Service};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::{File, Invitation, Table, TokenHash, LEAST};
+use crate::formats::lock::{Locks, Standing, Untold};
 use crate::limit::Limit;
 use crate::locking::NOBODY;
 
@@ -167,6 +167,18 @@ impl Life {
         assert!(passed(&self.service, at).await, "{after}");
     }
 
+    /// lemonfiber switches the account off because a device of its person is lost, as it switches
+    /// any off: with its wrong passwords forgotten.
+    fn is_suspended(&self) {
+        self.with(|house| {
+            let policy = house.policy.as_mut().and_then(Value::as_object_mut);
+            if let Some(policy) = policy {
+                policy.insert("IsDisabled".to_owned(), true.into());
+                policy.insert("InvalidLoginAttemptCount".to_owned(), 0.into());
+            }
+        });
+    }
+
     /// Whether the account is switched on, so a session that is open goes on.
     fn is_on(&self) -> bool {
         self.with(|house| {
@@ -212,7 +224,7 @@ fn answering(house: &House) -> Router {
                     Some((policy, last)) => (
                         StatusCode::OK,
                         Json(json!({"Id": "known", "Name": "ana", "HasPassword": true,
-                            "Policy": policy, "LastLoginDate": last})),
+                            "Policy": policy, "LastActivityDate": last})),
                     ),
                     None => (StatusCode::NOT_FOUND, Json(json!({}))),
                 }
@@ -304,6 +316,40 @@ async fn an_invitation_nobody_took_up_is_over_whenever_the_wrong_passwords_came(
             assert_eq!(life.locked_at(after).await, KEPT_OUT, "{case} {after}");
         }
         assert!(!life.config.read(File::Lapses).is_empty(), "{case}");
+    }
+}
+
+/// Switched off for a lost device, an account is never switched on again by this service, though
+/// its old invitation is still in the table: not where the media server had just locked it, not
+/// where it was held, and not at a claim, a lapse or the end of a hold.
+#[tokio::test]
+async fn an_account_switched_off_for_a_lost_device_stays_off_whatever_stood_on_it() {
+    for (case, held) in [("locked", false), ("held", true)] {
+        let life = Life::invited(&format!("life-lost-{case}"));
+        life.claims(HOUR);
+        life.rounds(HOUR + 5).await;
+        life.five_wrong(2 * HOUR);
+        if held {
+            life.rounds(2 * HOUR + 5).await;
+            assert!(life.is_on());
+        }
+        life.is_suspended();
+        life.rounds(2 * HOUR + 10).await;
+        assert!(!life.is_on(), "{case}");
+        life.rounds(2 * HOUR + 20 * MINUTE).await;
+        let locks = Locks::read(&life.config.read(File::Locks)).unwrap_or_default();
+        let stands = locks.kept.iter().map(|lock| &lock.standing);
+        let left = if held {
+            Standing::LeftOff
+        } else {
+            Standing::NotTold(Untold::Uncounted)
+        };
+        assert!(stands.eq([&left]), "{case}");
+
+        for after in [2 * HOUR + 20 * MINUTE, 2 * DAY + MINUTE, 40 * DAY] {
+            life.rounds(after).await;
+            assert!(!life.is_on(), "{case} {after}");
+        }
     }
 }
 

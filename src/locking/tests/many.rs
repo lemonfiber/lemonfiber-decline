@@ -109,7 +109,7 @@ fn read(id: &str, policy: Value) -> Account {
             .get(PROVIDER)
             .and_then(Value::as_str)
             .map_or(By::Own, By::named),
-        signed_in: None,
+        last_in: None,
         seen: true,
         administrator: false,
         disabled: policy.get("IsDisabled") == Some(&json!(true)),

@@ -16,8 +16,9 @@ const KEPT_FOR: u64 = 30 * 24 * 60 * 60;
 /// A one-time code that stopped opening its account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Ended {
-    /// When its use was seen, in seconds since the Unix epoch.
-    pub(crate) at: u64,
+    /// When somebody signed in with it, in seconds since the Unix epoch; none where it ended
+    /// because a password was being chosen and whether that took is not known.
+    pub(crate) used: Option<u64>,
     /// What signed the account in until then, where the media server has it that way.
     pub(crate) provider: Option<String>,
 }
@@ -34,8 +35,24 @@ pub(crate) struct Wait {
     pub(crate) allowed: Option<i64>,
     /// Whether wrong passwords are known to lock nothing: written after the account is.
     pub(crate) opened: bool,
-    /// The one-time code that was used, where one was.
+    /// When this service last signed in to it itself, in seconds since the Unix epoch: nobody
+    /// using the code.
+    pub(crate) ours: Option<u64>,
+    /// Whether its person set a password of their own at the media server itself.
+    pub(crate) own: bool,
+    /// The one-time code that ended, where one did.
     pub(crate) ended: Option<Ended>,
+}
+
+/// An invitation that is being declined, noted before its account is switched off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Declining {
+    /// The hash of the invitation's secret.
+    pub(crate) token: TokenHash,
+    /// The media server's identifier for the account.
+    pub(crate) account: String,
+    /// When, in seconds since the Unix epoch.
+    pub(crate) at: u64,
 }
 
 /// One one-time code somebody signed in with.
@@ -58,6 +75,8 @@ pub(crate) struct Waiting {
     pub(crate) kept: Vec<Wait>,
     /// Every one-time code used, oldest first.
     pub(crate) used: Vec<Used>,
+    /// Every invitation whose decline is not finished.
+    pub(crate) declining: Vec<Declining>,
 }
 
 impl Default for Waiting {
@@ -66,6 +85,7 @@ impl Default for Waiting {
             format: FORMAT,
             kept: Vec::new(),
             used: Vec::new(),
+            declining: Vec::new(),
         }
     }
 }
@@ -109,11 +129,12 @@ impl Waiting {
     pub(crate) fn with(mut self, wait: Wait) -> Self {
         let account = normalised(&wait.account);
         self.kept.retain(|one| normalised(&one.account) != account);
-        if let Some(ended) = wait.ended.as_ref().filter(|_| !self.was_used(&wait.token)) {
+        let used = wait.ended.as_ref().and_then(|ended| ended.used);
+        if let Some(at) = used.filter(|_| !self.was_used(&wait.token)) {
             self.used.push(Used {
                 token: wait.token.clone(),
                 account: wait.account.clone(),
-                at: ended.at,
+                at,
             });
         }
         self.kept.push(wait);
@@ -124,6 +145,30 @@ impl Waiting {
     #[must_use]
     pub(crate) fn without(mut self, token: &TokenHash) -> Self {
         self.kept.retain(|one| &one.token != token);
+        self
+    }
+
+    /// These, with the account that waits under `token` signed in to by this service `at`.
+    #[must_use]
+    pub(crate) fn entered(mut self, token: &TokenHash, at: u64) -> Self {
+        for wait in self.kept.iter_mut().filter(|one| &one.token == token) {
+            wait.ours = Some(at);
+        }
+        self
+    }
+
+    /// These, with `declining` begun.
+    #[must_use]
+    pub(crate) fn declining(self, declining: Declining) -> Self {
+        let mut after = self.declined(&declining.token);
+        after.declining.push(declining);
+        after
+    }
+
+    /// These, with nothing left to do for the decline of the invitation `token` opens.
+    #[must_use]
+    pub(crate) fn declined(mut self, token: &TokenHash) -> Self {
+        self.declining.retain(|one| &one.token != token);
         self
     }
 

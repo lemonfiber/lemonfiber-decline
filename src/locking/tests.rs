@@ -128,7 +128,7 @@ impl Locking for House {
                 .get(PROVIDER)
                 .and_then(Value::as_str)
                 .map_or(By::Own, By::named),
-            signed_in: None,
+            last_in: None,
             seen: true,
             administrator: self.administrator,
             disabled: policy.get("IsDisabled") == Some(&json!(true)),

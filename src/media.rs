@@ -56,9 +56,10 @@ pub(crate) struct Account {
     pub(crate) signed_in_by: By,
     /// Whether anybody has ever signed in to it or used it.
     pub(crate) seen: bool,
-    /// When somebody last signed in to it, in seconds since the Unix epoch: far ahead where the
-    /// server gives a moment that cannot be read.
-    pub(crate) signed_in: Option<u64>,
+    /// When somebody was last in it, by the later of its last sign-in and its last activity, in
+    /// seconds since the Unix epoch: far ahead where a moment cannot be read. One line of
+    /// Jellyfin names a sign-in in its last activity alone.
+    pub(crate) last_in: Option<u64>,
     /// Whether it administers the server, which is never declined.
     pub(crate) administrator: bool,
     /// Whether it is already disabled.
@@ -193,15 +194,17 @@ impl MediaServer {
         }
     }
 
-    /// Every entry of the server's log `asked` for: it gives a hundred at a time where no
-    /// number is named, and says nothing of the rest.
-    async fn logged(&self, asked: &[(&str, &str)]) -> Result<Vec<Value>, Not> {
-        let mut entries = Vec::new();
+    /// Every entry of the kind `kind` in what of the server's log is `asked` for: it gives a
+    /// hundred entries at a time where no number is named, and says nothing of the rest. Not
+    /// every line of server heeds a kind it is asked for, so the others are let go page by page.
+    async fn logged(&self, kind: &str, asked: &[(&str, &str)]) -> Result<Vec<Value>, Not> {
+        let (mut read, mut entries) = (0, Vec::new());
         for _ in 0..PAGES {
-            let (items, total) = self.page(asked, entries.len(), PAGE).await?;
+            let (items, total) = self.page(asked, read, PAGE).await?;
             let none = items.is_empty();
-            entries.extend(items);
-            if entries.len() >= total {
+            read += items.len();
+            entries.extend(items.into_iter().filter(|entry| is(entry, kind)));
+            if read >= total {
                 return Ok(entries);
             }
             if none {
@@ -280,10 +283,13 @@ impl Server for MediaServer {
         let from = iso(since);
         if self.logs_by_account() {
             let asked = [("hasUserId", "true"), ("minDate", from.as_str())];
-            if claimed(&self.logged(&asked).await?, id, since) {
+            if claimed(&self.logged(PASSWORD_MOVED, &asked).await?, id, since) {
                 return Ok(true);
             }
-        } else if somebodys_moved(&self.logged(&[("minDate", &from)]).await?, since) {
+        } else if somebodys_moved(
+            &self.logged(SOMEBODYS_MOVED, &[("minDate", &from)]).await?,
+            since,
+        ) {
             return Err(Not::Given);
         }
         if self.log_reaches_before(since).await? {
@@ -363,7 +369,7 @@ impl Locking for MediaServer {
     async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
         let from = iso(since);
         let asked = [("type", LOCKED_OUT), ("minDate", from.as_str())];
-        Ok(locked(&self.logged(&asked).await?))
+        Ok(locked(&self.logged(LOCKED_OUT, &asked).await?))
     }
 
     async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
@@ -418,10 +424,14 @@ fn account(user: &Value) -> Option<Account> {
             .get("AuthenticationProviderId")
             .and_then(Value::as_str)
             .map_or(By::Own, By::named),
-        signed_in: marked("LastLoginDate").then(|| {
-            let last = user.get("LastLoginDate").and_then(Value::as_str);
-            last.and_then(seconds).unwrap_or(u64::MAX)
-        }),
+        last_in: ["LastLoginDate", "LastActivityDate"]
+            .into_iter()
+            .filter(|field| marked(field))
+            .map(|field| {
+                let last = user.get(field).and_then(Value::as_str);
+                last.and_then(seconds).unwrap_or(u64::MAX)
+            })
+            .max(),
         seen: marked("LastLoginDate") || marked("LastActivityDate"),
         administrator: policy.get("IsAdministrator")?.as_bool()?,
         disabled: policy
@@ -448,11 +458,15 @@ fn claimed(entries: &[Value], id: &str, since: u64) -> bool {
 /// Whether `entries` record any account's password moving after `since`, by a server that does
 /// not say whose. One at a time that cannot be read counts.
 fn somebodys_moved(entries: &[Value], since: u64) -> bool {
-    entries.iter().any(|entry| {
-        let kind = entry.get("Type").and_then(Value::as_str);
-        kind.is_some_and(|kind| kind.eq_ignore_ascii_case(SOMEBODYS_MOVED))
-            && dated(entry).is_none_or(|at| at > since)
-    })
+    entries
+        .iter()
+        .any(|entry| is(entry, SOMEBODYS_MOVED) && dated(entry).is_none_or(|at| at > since))
+}
+
+/// Whether `entry` is of the kind `kind`.
+fn is(entry: &Value, kind: &str) -> bool {
+    let said = entry.get("Type").and_then(Value::as_str);
+    said.is_some_and(|said| said.eq_ignore_ascii_case(kind))
 }
 
 /// When the server wrote `entry` down, in seconds since the Unix epoch.

@@ -131,6 +131,7 @@ fn a_chosen_password_says_who_to_sign_in_as() {
 
     assert!(shown.contains("<h1>Your password is set</h1>"));
     assert!(shown.contains("Sign in as <strong>Ana</strong>") && !shown.contains("<form"));
+    assert!(shown.contains("at the address in your invitation."));
 }
 
 #[test]
@@ -139,14 +140,14 @@ fn an_invitation_that_is_not_open_says_the_approved_words_and_offers_nothing() {
         (
             Standing::NoLongerOpen,
             "This invitation is no longer open",
-            "If you already chose a password, sign in with it. If not, ask whoever sent the \
-             invitation for a new one.",
+            "If you already chose a password, sign in with it at the address in your invitation. \
+             If not, ask whoever sent the invitation for a new one.",
         ),
         (
             Standing::Accepted,
             "This invitation was used already",
-            "If that was you, sign in with the password you chose. If it wasn't you, tell whoever \
-             sent it.",
+            "If that was you, sign in with the password you chose, at the address in your \
+             invitation. If it wasn't you, tell whoever sent it.",
         ),
         (
             Standing::Declined,

@@ -55,8 +55,8 @@ pub(crate) fn page(said: &Said<'_>) -> String {
         Said::Chosen(name) => (
             "Your password is set",
             format!(
-                "<p>Sign in as <strong>{}</strong> with the password you just chose, on your \
-                 phone, your computer or your television.</p>\n\
+                "<p>Sign in as <strong>{}</strong> with the password you just chose, at the \
+                 address in your invitation.</p>\n\
                  <p>You can close this page. This invitation is used now.</p>",
                 escaped(name)
             ),
@@ -85,13 +85,13 @@ fn stands(standing: &Standing) -> (&'static str, String) {
     let (heading, words) = match standing {
         Standing::Open(_) | Standing::NoLongerOpen => (
             "This invitation is no longer open",
-            "If you already chose a password, sign in with it. If not, ask whoever sent the \
-             invitation for a new one.",
+            "If you already chose a password, sign in with it at the address in your invitation. \
+             If not, ask whoever sent the invitation for a new one.",
         ),
         Standing::Accepted => (
             "This invitation was used already",
-            "If that was you, sign in with the password you chose. If it wasn't you, tell \
-             whoever sent it.",
+            "If that was you, sign in with the password you chose, at the address in your \
+             invitation. If it wasn't you, tell whoever sent it.",
         ),
         Standing::Declined => (
             "You declined the invitation",
@@ -152,7 +152,7 @@ fn form(asked: &Asked<'_>) -> String {
         )
     });
     format!(
-        "{alert}<p>You were invited to watch on this household's media server. Choose a \
+        "{alert}<p>You were invited to watch films and series in this household. Choose a \
          password for your account. You will sign in with it from now on.</p>\n\
          <p class=\"network\">{network}</p>\n\
          <form method=\"post\" action=\"{action}/password\">\n\

@@ -56,6 +56,28 @@ impl Holding {
             .map_err(|_| refused(&format!("{} could not be written", file.name())))
     }
 
+    /// Leave the media server acted on for `server`, where that is another: the key held is
+    /// taken away first, so it is never sent to the other one, and what was set aside of the
+    /// accounts of the one is kept under its name until it is acted on again.
+    async fn moved_to(&self, server: &ActsOn) -> Result<(), Failure> {
+        let from = acted_on(&self.0.settings)
+            .await
+            .map(|(_, base)| base.to_string());
+        let to = Https::parse(&server.address).map(|base| base.to_string());
+        let (Some(from), Some(to)) = (from, to) else {
+            return Ok(());
+        };
+        if from == to {
+            return Ok(());
+        }
+        for file in [File::Locks, File::Waiting] {
+            put_by(self.config(), file.name(), (&from, &to))
+                .await
+                .map_err(|_| refused(&format!("{} could not be put by", file.name())))?;
+        }
+        Ok(())
+    }
+
     /// The record `file` as `parse` reads it, an empty one where it is not there, or why it
     /// cannot be read.
     async fn kept<T: Default>(
@@ -97,6 +119,7 @@ impl Declining for Holding {
         let server = server.map(acting_on).transpose()?;
         let _recording = self.0.recording.lock().await;
         if let Some(server) = server {
+            self.moved_to(&server).await?;
             self.written(File::Server, &server.written()).await?;
         }
         self.written(File::Pins, &pins.written()).await?;
@@ -143,7 +166,13 @@ impl Declining for Holding {
 
     async fn claim(&self, secret: &str, password: &str) -> Result<Claiming, Failure> {
         Ok(
-            match claimed(&self.0, ChosenAt::Contract, (secret, password)).await {
+            match claimed(
+                self.0.clone(),
+                ChosenAt::Contract,
+                (secret.to_owned(), password.to_owned()),
+            )
+            .await
+            {
                 Chosen::Claimed => Claiming::Claimed,
                 Chosen::Used => Claiming::Used,
                 Chosen::NotOpen => Claiming::NotOpen,
@@ -320,6 +349,35 @@ pub(crate) async fn set_aside(config: &Path, name: &str, at: u64) -> std::io::Re
         }
         std::fs::rename(config.join(&name), &aside)?;
         Ok(aside)
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
+/// The record `name` in `config` kept for the media server at `from`, and the one kept for the
+/// server at `to` put in its place. Either is done once, however often a move is cut off.
+///
+/// # Errors
+///
+/// Why the key could not be taken away or a record not moved.
+async fn put_by(config: &Path, name: &str, (from, to): (&str, &str)) -> std::io::Result<()> {
+    let of = |address: &str| {
+        let hash = TokenHash::of(address);
+        let short: String = hash.as_str().chars().take(16).collect();
+        config.join(format!("{name}.of-{short}"))
+    };
+    let (record, theirs, its) = (config.join(name), of(from), of(to));
+    let key = config.join(File::Key.name());
+    tokio::task::spawn_blocking(move || {
+        let absent_is_fine = |moved: std::io::Result<()>| match moved {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        absent_is_fine(std::fs::remove_file(key))?;
+        if !theirs.try_exists()? {
+            absent_is_fine(std::fs::rename(&record, &theirs))?;
+        }
+        absent_is_fine(std::fs::rename(&its, &record))
     })
     .await
     .map_err(std::io::Error::other)?

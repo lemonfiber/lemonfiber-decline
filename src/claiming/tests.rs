@@ -40,7 +40,7 @@ impl House {
                 id: Some("8C-7A".to_owned()),
                 name: Some("ana".to_owned()),
                 signed_in_by: By::Own,
-                signed_in: None,
+                last_in: None,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -267,7 +267,7 @@ async fn an_account_that_cannot_be_claimed_is_neither_signed_in_to_nor_recorded(
         ),
         (
             House::with(|one| one.signed_in_by = By::Nobody),
-            Chosen::Unchanged,
+            Chosen::NotOpen,
         ),
         (
             House::with(|one| one.id = Some("ffff".to_owned())),
@@ -374,5 +374,5 @@ async fn a_begun_claim_that_cannot_be_taken_back_stands() {
 
     let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
 
-    assert_eq!((came, finished(&claims)), (Chosen::Unchanged, Some(false)));
+    assert_eq!((came, finished(&claims)), (Chosen::Used, Some(false)));
 }

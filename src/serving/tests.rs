@@ -14,11 +14,13 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-use super::{answers_ok, lapsing, now, passed, routes, Service};
+use super::{answers_ok, locking as looking, now, routes, took_back, Service};
+use crate::formats::waiting::Waiting;
 use crate::limit::Limit;
 use crate::settings::Settings;
 
 mod choosing;
+mod listening;
 mod living;
 mod locking;
 
@@ -129,6 +131,12 @@ async fn asked(service: Arc<Service>, method: &str, path: &str) -> (StatusCode, 
     (status, String::from_utf8_lossy(&body).into_owned(), policy)
 }
 
+/// The invitations whose window had closed by `at` taken back, as a look does it.
+async fn passed(service: &Service, at: u64) -> bool {
+    let _recording = service.recording.lock().await;
+    took_back(service, at).await
+}
+
 /// An HTTPS address nothing answers at.
 const NOWHERE: &str = "https://127.0.0.1:9";
 
@@ -156,7 +164,7 @@ fn jellyfin(config: &Config) -> String {
         .route(
             "/Users/{id}",
             get(|| async {
-                Json(json!({"Policy": {"IsAdministrator": false, "IsDisabled": false}}))
+                Json(json!({"Id": "known", "Policy": {"IsAdministrator": false, "IsDisabled": false}}))
             }),
         )
         .route(
@@ -449,15 +457,15 @@ async fn the_health_command_fails_where_nothing_answers() {
     );
 }
 
-#[cfg(unix)]
+/// The account is off, so whoever declined is told so, and the note stands until the refusal
+/// can be recorded.
 #[tokio::test]
-async fn a_refusal_that_cannot_be_recorded_still_says_what_was_done() {
-    use std::os::unix::fs::PermissionsExt;
-
+async fn a_refusal_that_cannot_be_recorded_yet_still_says_what_was_done() {
     let config = Config::new("unrecorded").with_invitation();
     config.write(File::Key, "the-key\n");
     let server = jellyfin(&config);
-    let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o555));
+    let blocked = format!("{}.writing", File::Refusals.name());
+    let _ = std::fs::create_dir(config.0.join(blocked));
 
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
@@ -465,10 +473,11 @@ async fn a_refusal_that_cannot_be_recorded_still_says_what_was_done() {
         "/invitation/token/decline",
     )
     .await;
-    let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
 
     assert!(body.contains("You declined the invitation"));
     assert!(config.read(File::Refusals).is_empty());
+    let waiting = Waiting::read(&config.read(File::Waiting)).unwrap_or_default();
+    assert_eq!(waiting.declining.len(), 1);
 }
 
 #[tokio::test]
@@ -497,7 +506,7 @@ async fn a_record_of_refusals_that_cannot_be_read_is_set_aside_and_a_fresh_one_s
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_record_of_refusals_that_can_be_neither_read_nor_set_aside_is_kept_as_it_is() {
+async fn nothing_is_declined_or_written_over_where_nothing_can_be_written() {
     use std::os::unix::fs::PermissionsExt;
 
     let config = Config::new("refusals-stuck").with_invitation();
@@ -514,11 +523,8 @@ async fn a_record_of_refusals_that_can_be_neither_read_nor_set_aside_is_kept_as_
     .await;
     let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
 
-    assert!(body.contains("You declined the invitation"));
-    assert_eq!(
-        writes.lock().map(|one| one.clone()).unwrap_or_default(),
-        vec!["disable".to_owned()]
-    );
+    assert!(body.contains("Nothing was declined."));
+    assert!(writes.lock().is_ok_and(|writes| writes.is_empty()));
     assert_eq!(config.read(File::Refusals), "not a record");
     assert!(config.set_aside().is_empty());
 }
@@ -835,7 +841,7 @@ async fn the_service_takes_back_a_lapsed_invitation_as_soon_as_it_starts() {
     let config = lapsed("lapse-running");
     let server = jellyfin_holding_an_offer(&config);
 
-    let running = tokio::spawn(lapsing(service(&config, &server, Limit::standard())));
+    let running = tokio::spawn(looking(service(&config, &server, Limit::standard())));
     let recorded = within_seconds(|| !config.read(File::Lapses).is_empty()).await;
     running.abort();
 
@@ -848,7 +854,7 @@ async fn a_lapse_that_cannot_be_recorded_leaves_the_service_running() {
     let _ = std::fs::create_dir(config.0.join(format!("{}.writing", File::Lapses.name())));
     let server = jellyfin_holding_an_offer(&config);
 
-    let running = tokio::spawn(lapsing(service(&config, &server, Limit::standard())));
+    let running = tokio::spawn(looking(service(&config, &server, Limit::standard())));
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     let still_running = !running.is_finished();
     running.abort();
