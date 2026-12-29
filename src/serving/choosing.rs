@@ -122,7 +122,7 @@ async fn taken(
     )
     .await;
     let at = now();
-    let _ = records.entered(&token, at).await;
+    let _ = records.entered(&token).await;
     let _ = sought(service, &server, at).await;
     Ok(came)
 }

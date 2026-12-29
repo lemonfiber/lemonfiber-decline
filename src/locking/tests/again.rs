@@ -75,7 +75,7 @@ async fn an_entry_already_met_is_not_met_again_when_the_look_moves_on() {
 
     let (locks, _) = house.pass(later, locks).await;
     assert_eq!(locks.seen.at, later - READ_AGAIN);
-    assert_eq!(locks.seen.entries, [9]);
+    assert!(locks.seen.entries.iter().eq([&(9, later - 60)]));
     house.set("IsDisabled", json!(true));
     let (locks, _) = house.pass(later + 10, locks).await;
 
@@ -94,4 +94,94 @@ async fn the_look_moves_to_an_hour_back_once_it_reaches_more_than_two_hours_back
 
     let (locks, _) = house.pass(FELL + 101 + 2 * READ_AGAIN, locks).await;
     assert_eq!(locks.seen.at, FELL + 101 + READ_AGAIN);
+}
+
+/// `locks` as a service that starts again reads them.
+fn restarted(locks: &Locks) -> Locks {
+    Locks::read(&locks.written()).unwrap_or_default()
+}
+
+/// The clock goes back, by less and by more than is read again, and forward, with and without a
+/// restart in between. An account locked after that is held and let in again as ever.
+#[tokio::test]
+async fn an_account_locked_again_after_the_clock_was_set_is_let_in_again() {
+    let day = 24 * 60 * 60;
+    for (after, now) in [
+        ("a little back", FELL - 60),
+        ("hours back", FELL - 5 * READ_AGAIN),
+        ("days back", FELL - 3 * day),
+        ("hours forward", FELL + 5 * READ_AGAIN),
+        ("days forward", FELL + 3 * day),
+    ] {
+        for restarts in [false, true] {
+            let mut house = House::locked();
+            let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+            let (locks, _) = house.pass(FELL + HELD_FOR, locks).await;
+            let (mut locks, _) = house.pass(FELL + 3 * READ_AGAIN, locks).await;
+            assert_eq!(stands(&locks), [Standing::Lifted]);
+            if restarts {
+                locks = restarted(&locks);
+            }
+
+            let (locks, _) = house.pass(now, locks).await;
+            house.set("IsDisabled", json!(true));
+            house.set("InvalidLoginAttemptCount", json!(6));
+            house.entries.push(entry(2, now + 5));
+            let (locks, _) = house.pass(now + 10, locks).await;
+
+            assert_eq!(house.of(PROVIDER), json!(NOBODY), "{after}");
+            assert_eq!(locks.unfinished().len(), 1, "{after}");
+            let (locks, _) = house.pass(now + 5 + HELD_FOR, locks).await;
+            assert_eq!(house.of(PROVIDER), json!(OWN), "{after}");
+            assert_eq!(house.of("IsDisabled"), json!(false), "{after}");
+            assert!(locks.unfinished().is_empty(), "{after}");
+        }
+    }
+}
+
+/// A hold lasts a quarter of an hour from the moment the clock was set back, and an account
+/// locked anew meanwhile is held for that.
+#[tokio::test]
+async fn a_hold_lasts_no_longer_because_the_clock_was_set_back() {
+    for restarts in [false, true] {
+        let house = House::locked();
+        let (mut locks, _) = house.pass(FELL + 5, Locks::default()).await;
+        if restarts {
+            locks = restarted(&locks);
+        }
+        let now = FELL - 5 * READ_AGAIN;
+
+        let (locks, _) = house.pass(now, locks).await;
+        let (locks, _) = house.pass(now + HELD_FOR - 1, restarted(&locks)).await;
+        assert_eq!(house.of(PROVIDER), json!(NOBODY));
+        let (locks, _) = house.pass(now + HELD_FOR, locks).await;
+
+        assert_eq!(stands(&locks), [Standing::Lifted]);
+        assert_eq!(house.of(PROVIDER), json!(OWN));
+    }
+}
+
+/// Somebody still held when the clock goes back is locked once more after it.
+#[tokio::test]
+async fn an_account_held_when_the_clock_was_set_back_and_locked_again_is_held_anew() {
+    let mut house = House::locked();
+    let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+    let now = FELL - 5 * READ_AGAIN;
+    let (locks, _) = house.pass(now, locks).await;
+    for (field, value) in [
+        (PROVIDER, json!(OWN)),
+        ("LoginAttemptsBeforeLockout", json!(5)),
+        ("InvalidLoginAttemptCount", json!(6)),
+        ("IsDisabled", json!(true)),
+    ] {
+        house.set(field, value);
+    }
+    house.entries.push(entry(2, now + 60));
+
+    let (locks, _) = house.pass(now + 65, locks).await;
+    assert!(matches!(stands(&locks).as_slice(), [Standing::Held(_)]));
+    let (locks, _) = house.pass(now + 60 + HELD_FOR, locks).await;
+
+    assert_eq!(stands(&locks), [Standing::Lifted]);
+    assert_eq!(house.of(PROVIDER), json!(OWN));
 }

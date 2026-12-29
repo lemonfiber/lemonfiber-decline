@@ -469,8 +469,8 @@ fn each_account_and_entry_a_look_met_is_said_once() {
     let unrecorded = Standing::NotTold(Untold::Unrecorded);
     let met = none
         .clone()
-        .looked_at(1, Some(lock("ana", Standing::Seen, Some(5))))
-        .looked_at(2, Some(lock("ben", unrecorded, None)))
+        .looked_at((1, 1), Some(lock("ana", Standing::Seen, Some(5))))
+        .looked_at((2, 1), Some(lock("ben", unrecorded, None)))
         .blurred(Some(9), 5)
         .blurred(None, 5);
 

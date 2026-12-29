@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{swept, Taken, Taking};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
-use crate::formats::waiting::{Ended, Wait, Waiting};
+use crate::formats::waiting::{Ended, Own, Wait, Waiting};
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
 
@@ -468,8 +468,9 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
         allowed: Some(5),
         since: 1_000,
         opened: true,
-        ours: None,
-        own: false,
+        last_in: None,
+        ours: false,
+        own: Own::NotAsked,
         ended: Some(Ended {
             used: Some(1_500),
             provider: None,

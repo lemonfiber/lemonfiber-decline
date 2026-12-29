@@ -90,7 +90,8 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
 ///
 /// A decline that was cut off is finished first. Whether a one-time code was used is looked at
 /// before any invitation is taken back, and none is while the media server does not answer or
-/// that use cannot be recorded: an account somebody opened with its code is theirs.
+/// that use cannot be recorded: an account somebody opened with its code is theirs. Locks are
+/// looked for all the same where only the record fails, so a hold that is over is lifted.
 /// Invitations are taken back before any lock is taken over, so none whose window has closed
 /// is let in again.
 pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> Result<(), Short> {
@@ -105,14 +106,21 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
             let _ = records.keep(&locks.answered(false, at)).await;
         }
     }
-    waited?;
-    if !super::took_back(service, at).await {
-        eprintln!("decline: invitations were taken back and that could not be recorded");
+    match waited {
+        Err(Short::Unkept) => {}
+        Err(short) => return Err(short),
+        Ok(()) => {
+            if !super::took_back(service, at).await {
+                eprintln!("decline: invitations were taken back and that could not be recorded");
+            }
+        }
     }
-    if server.dialect == Dialect::Jellyfin {
-        locks_sought(config, server, at).await?;
-    }
-    Ok(())
+    let locks = if server.dialect == Dialect::Jellyfin {
+        locks_sought(config, server, at).await
+    } else {
+        Ok(())
+    };
+    waited.and(locks)
 }
 
 /// Whose invitation is open kept open to them, and each one-time code used ended.

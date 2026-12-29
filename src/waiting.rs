@@ -15,7 +15,7 @@ use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::server::Dialect;
-use crate::formats::waiting::{Ended, Wait, Waiting};
+use crate::formats::waiting::{Ended, Own, Wait, Waiting};
 use crate::formats::TokenHash;
 use crate::locking::{Locking, Not, Short};
 use crate::media::{normalised, Account, By, Server};
@@ -245,8 +245,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 .allowed(&account.policy, before.and_then(|wait| wait.allowed)),
             since: self.now,
             opened: false,
-            ours: None,
-            own: false,
+            last_in: account.last_in.filter(|at| *at <= invitation.issued),
+            ours: false,
+            own: Own::NotAsked,
             ended: None,
         };
         self.noted(self.waiting.clone().with(wait)).await
@@ -254,20 +255,24 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
 
     /// The account of `wait` kept open to its person: wrong passwords lock nothing, and the
     /// one-time code of an invitation made at `issued` opens it no more once somebody signed in
-    /// with it, or `begun` to choose a password and may have.
+    /// with it, or `begun` to choose a password and may have. Somebody did where the media
+    /// server names another moment for it than before, whatever either clock says.
     async fn kept_open(
         &mut self,
         mut wait: Wait,
         (issued, code, begun): (u64, bool, bool),
     ) -> Result<(), Short> {
         if wait.ended.is_some() {
-            return if begun && self.own_password(&wait, issued).await? {
-                self.theirs(wait).await
-            } else {
-                self.shut(&wait).await
-            };
+            if begun && wait.own == Own::NotAsked {
+                if self.own_password(&wait, issued).await? {
+                    return self.theirs(wait).await;
+                }
+                wait.own = Own::NotSaid;
+                self.noted(self.waiting.clone().with(wait.clone())).await?;
+            }
+            return self.shut(&wait).await;
         }
-        if wait.opened && (!code || wait.own) {
+        if wait.opened && (!code || wait.own == Own::Set) {
             return Ok(());
         }
         let account = self.read(&wait.account).await?;
@@ -283,13 +288,19 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             wait.opened = true;
             self.noted(self.waiting.clone().with(wait.clone())).await?;
         }
-        let since = wait.ours.unwrap_or_default().max(issued);
-        let used = account.last_in.filter(|at| *at > since);
+        if wait.ours {
+            wait.ours = false;
+            wait.last_in = account.last_in;
+            self.noted(self.waiting.clone().with(wait.clone())).await?;
+        }
+        let used = account
+            .last_in
+            .filter(|at| code && Some(*at) != wait.last_in);
         if !code || (used.is_none() && !begun) || account.signed_in_by != By::Own {
             return Ok(());
         }
         if self.own_password(&wait, issued).await? {
-            wait.own = true;
+            wait.own = Own::Set;
             return self.noted(self.waiting.clone().with(wait)).await;
         }
         wait.ended = Some(Ended {
@@ -313,7 +324,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 return Ok(());
             }
         }
-        wait.own = true;
+        wait.own = Own::Set;
         wait.ended = None;
         self.noted(self.waiting.clone().with(wait)).await
     }

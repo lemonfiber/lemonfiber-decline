@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 use super::{unanswered, ALLOWED, ANY_NUMBER, COUNTED, DISABLED, LOCKED_AT, PROVIDER};
 use crate::formats::server::Dialect::{Emby, Jellyfin};
-use crate::formats::waiting::Wait;
+use crate::formats::waiting::{Own, Wait};
 use crate::formats::TokenHash;
 use crate::locking::NOBODY;
 
@@ -23,8 +23,9 @@ fn wait(allowed: Option<i64>) -> Wait {
         allowed,
         since: 1_000,
         opened: true,
-        ours: None,
-        own: false,
+        last_in: None,
+        ours: false,
+        own: Own::NotAsked,
         ended: None,
     }
 }

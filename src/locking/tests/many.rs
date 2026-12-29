@@ -516,3 +516,25 @@ async fn many_locks_of_one_account_are_one_lock() {
     let (again, _) = street.pass(FELL + 15, locks.clone()).await;
     assert_eq!(again, locks);
 }
+
+/// Where the record cannot be written after the clock was set back, nothing is done on it, and
+/// the next look starts again from what was recorded.
+#[tokio::test]
+async fn a_clock_set_back_that_cannot_be_recorded_changes_nothing_yet() {
+    let street = Street::locked(&["ana"]);
+    let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+    let earlier = FELL - 24 * 60 * 60;
+    if let Ok(mut left) = street.fails_after.lock() {
+        *left = Some(0);
+    }
+
+    let (_, ended) = street.pass(earlier, locks.clone()).await;
+    assert_eq!(ended, Err(Short::Unkept));
+    assert_eq!(street.provider("ana"), json!(NOBODY));
+
+    let (locks, _) = street.pass(earlier + 10, locks).await;
+    let (locks, ended) = street.pass(earlier + 10 + HELD_FOR, locks).await;
+    assert_eq!(ended, Ok(()));
+    assert!(locks.unfinished().is_empty());
+    assert_eq!(street.provider("ana"), json!(OWN));
+}

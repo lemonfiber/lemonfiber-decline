@@ -1164,7 +1164,7 @@ async fn a_hold_that_is_lifted_leaves_an_ended_code_ended() {
         }),
         refused_since: None,
     };
-    let locks = Locks::default().looked_at(1, Some(lock));
+    let locks = Locks::default().looked_at((1, ana.issued), Some(lock));
     ana.config.write(File::Locks, &locks.written());
 
     assert_eq!(looked(&ana.service, now()).await, Ok(()));
@@ -1192,4 +1192,42 @@ async fn a_hold_that_names_the_same_server_keeps_the_key_until_it_is_replaced() 
 
     assert!(held.is_err());
     assert_eq!(ana.config.read(File::Key), "the-key\n");
+}
+
+/// While the record of waiting accounts cannot be written, somebody whose hold is over is let
+/// in again all the same.
+#[tokio::test]
+async fn a_hold_that_is_over_is_lifted_while_another_record_cannot_be_written() {
+    let ana = Invited::new("lifted-unnoted");
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert("AuthenticationProviderId".to_owned(), json!(NOBODY));
+        }
+    });
+    let lock = Lock {
+        account: "known".to_owned(),
+        name: None,
+        administrator: false,
+        at: ana.issued,
+        until: ana.issued,
+        standing: Standing::Held(SetAside {
+            provider: OWN.to_owned(),
+            allowed: 5,
+        }),
+        refused_since: None,
+    };
+    let locks = Locks::default().looked_at((1, ana.issued), Some(lock));
+    ana.config.write(File::Locks, &locks.written());
+    ana.config.write(File::Waiting, &declining(&ana).written());
+    ana.config
+        .write(File::Table, &Table::of(LEAST, Vec::new()).written());
+    let blocked = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Waiting.name()));
+    let _ = std::fs::create_dir(&blocked);
+
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
 }

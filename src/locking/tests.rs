@@ -11,7 +11,7 @@ use crate::policy::{self, PROVIDER};
 mod again;
 mod many;
 
-const FELL: u64 = 10_000;
+const FELL: u64 = 1_790_000_000;
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 
 /// A media server holding one account whose policy it takes as written, and a record of
@@ -662,7 +662,7 @@ async fn a_lock_seen_on_an_account_that_was_removed_before_it_was_read_is_gone()
         refused_since: None,
     };
 
-    let locks = Locks::default().looked_at(1, Some(seen));
+    let locks = Locks::default().looked_at((1, FELL), Some(seen));
     let (locks, _) = house.pass(FELL + 5, locks).await;
 
     assert_eq!(stands(&locks), [Standing::Gone]);

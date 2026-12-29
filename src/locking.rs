@@ -12,6 +12,8 @@
 //! written, so a stop between the two is finished at the next pass, and where the record
 //! cannot be written nothing is taken over.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
@@ -31,7 +33,7 @@ const HELD_FOR: u64 = 15 * 60;
 const FRESH_FOR: u64 = 2 * 60;
 
 /// How long a stretch of the server's log is read again at every look, in seconds: what it
-/// writes down late, or by a clock that was set back, is met all the same.
+/// writes down late is met all the same.
 const READ_AGAIN: u64 = 60 * 60;
 
 /// The provider that takes no password, which the server itself brings.
@@ -115,6 +117,9 @@ type Passed = (Locks, Result<(), Short>);
 /// An account `closed` says was closed by a lock's time stays off, as the service itself or
 /// an invitee closed it, and so does one it cannot tell that of.
 ///
+/// A clock that was set back keeps nobody out: what was recorded by the later one is brought
+/// back to `now` first, so a lock that falls after it is met and no hold lasts longer for it.
+///
 /// An account the server refuses to let be read or written is noted and passed by, and tried
 /// again at the next pass: only a server that does not answer at all ends a pass.
 pub(crate) async fn passed(
@@ -124,7 +129,13 @@ pub(crate) async fn passed(
     keeping: &impl Keeping,
     closed: impl Fn(&str, u64) -> Option<bool>,
 ) -> Passed {
-    let (mut locks, mut ended) = finished(now, locks.pruned(now), server, keeping, &closed).await;
+    let locks = locks.pruned(now);
+    let latest = (now.saturating_sub(FRESH_FOR), now.saturating_add(HELD_FOR));
+    let (locks, ended) = renewed(&locks, locks.clone().set_back(now, latest), keeping).await;
+    if ended.is_err() {
+        return (locks, ended);
+    }
+    let (mut locks, mut ended) = finished(now, locks, server, keeping, &closed).await;
     if ended.is_ok() && !locks.reconciled {
         (locks, ended) = reconciled(now, locks, server, keeping).await;
     }
@@ -149,6 +160,11 @@ pub(crate) async fn passed(
     let from = now.saturating_sub(READ_AGAIN);
     let mut entries: Vec<Entry> = listed.into_iter().filter_map(Result::ok).collect();
     entries.sort_by_key(|entry| (entry.at, entry.number));
+    let unseen = entries.iter().enumerate();
+    let unseen = unseen.filter(|(_, entry)| !locks.seen.holds(entry.number, entry.at));
+    let newest: HashMap<&str, usize> = unseen
+        .map(|(place, entry)| (entry.account.as_str(), place))
+        .collect();
     for (place, entry) in entries.iter().enumerate() {
         if ended.is_err() {
             return (locks, ended);
@@ -156,18 +172,17 @@ pub(crate) async fn passed(
         if locks.seen.holds(entry.number, entry.at) {
             continue;
         }
-        let mut later = entries.iter().skip(place + 1);
-        if later.any(|one| one.account == entry.account) {
-            locks = locks.looked_at(entry.number, None);
-        } else {
+        if newest.get(entry.account.as_str()) == Some(&place) {
             (locks, ended) = met(now, locks, entry, server, keeping, &closed).await;
+        } else {
+            locks = locks.looked_at((entry.number, entry.at), None);
         }
     }
     if ended.is_ok() && locks.seen.at.saturating_add(READ_AGAIN) < from {
         let after = entries.iter().filter(|entry| entry.at >= from);
         locks.seen = Seen {
             at: from,
-            entries: after.map(|entry| entry.number).collect(),
+            entries: after.map(|entry| (entry.number, entry.at)).collect(),
         };
         return kept(locks, keeping).await;
     }
@@ -230,7 +245,7 @@ async fn met(
         standing: Standing::Seen,
         refused_since: None,
     };
-    let looked = |lock| locks.clone().looked_at(entry.number, lock);
+    let looked = |lock| locks.clone().looked_at((entry.number, entry.at), lock);
     let closed = closed(&entry.account, entry.at);
     let is_off = |account: &Account| account.disabled && answers_for(account, &entry.account);
     if read.is_ok() && (closed == Some(true) || !about.is_some_and(is_off)) {

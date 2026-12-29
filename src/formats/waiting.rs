@@ -23,6 +23,19 @@ pub(crate) struct Ended {
     pub(crate) provider: Option<String>,
 }
 
+/// Whether the password that opens an account is one its person set, as the media server's log
+/// says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Own {
+    /// Not asked since the code ended.
+    NotAsked,
+    /// Asked after a claim that was cut off, and it does not say so.
+    NotSaid,
+    /// It is.
+    Set,
+}
+
 /// One account whose invitation is open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Wait {
@@ -37,11 +50,13 @@ pub(crate) struct Wait {
     pub(crate) since: u64,
     /// Whether wrong passwords are known to lock nothing: written after the account is.
     pub(crate) opened: bool,
-    /// When this service last signed in to it itself, in seconds since the Unix epoch: nobody
-    /// using the code.
-    pub(crate) ours: Option<u64>,
-    /// Whether its person set a password of their own at the media server itself.
-    pub(crate) own: bool,
+    /// When somebody was last in it before its code can have been used, in seconds since the
+    /// Unix epoch, as the media server says it.
+    pub(crate) last_in: Option<u64>,
+    /// Whether this service signed in to it itself since: nobody using the code.
+    pub(crate) ours: bool,
+    /// Whether the password that opens it is one its person set.
+    pub(crate) own: Own,
     /// The one-time code that ended, where one did.
     pub(crate) ended: Option<Ended>,
 }
@@ -157,11 +172,11 @@ impl Waiting {
         self
     }
 
-    /// These, with the account that waits under `token` signed in to by this service `at`.
+    /// These, with the account that waits under `token` signed in to by this service.
     #[must_use]
-    pub(crate) fn entered(mut self, token: &TokenHash, at: u64) -> Self {
+    pub(crate) fn entered(mut self, token: &TokenHash) -> Self {
         for wait in self.kept.iter_mut().filter(|one| &one.token == token) {
-            wait.ours = Some(at);
+            wait.ours = true;
         }
         self
     }

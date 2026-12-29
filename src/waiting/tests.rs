@@ -26,6 +26,7 @@ struct House {
     administrator: bool,
     last_in: Option<u64>,
     moved: Result<bool, Not>,
+    asked: Mutex<usize>,
     reading: Mutex<Result<(), Not>>,
     writing: Mutex<Result<(), Not>>,
     noting: Mutex<usize>,
@@ -45,6 +46,7 @@ impl House {
             administrator: false,
             last_in: None,
             moved: Ok(false),
+            asked: Mutex::new(0),
             reading: Mutex::new(Ok(())),
             writing: Mutex::new(Ok(())),
             noting: Mutex::new(usize::MAX),
@@ -178,6 +180,9 @@ impl Server for House {
     }
 
     async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked += 1;
+        }
         self.moved
     }
 
@@ -601,7 +606,7 @@ async fn a_code_ends_where_a_claim_was_cut_off_that_had_lifted_a_hold() {
     let house = House::invited();
     let mut books = Books::offering(true).begun();
     books.locks = books.locks.looked_at(
-        1,
+        (1, NOW),
         Some(Lock {
             account: "known".to_owned(),
             name: None,
@@ -713,7 +718,7 @@ async fn a_sign_in_of_the_services_own_uses_no_code() {
     let (waiting, _) = house.look(&books, Waiting::default()).await;
     house.last_in = Some(1_400);
 
-    let ours = waiting.entered(&TokenHash::of("secret"), 1_400);
+    let ours = waiting.entered(&TokenHash::of("secret"));
     let (waiting, _) = house.look(&books, ours).await;
     assert!(waiting.used.is_empty());
 
@@ -774,4 +779,40 @@ async fn an_account_made_an_administrator_meanwhile_is_not_written() {
     let (waiting, _) = house.look(&Books::offering(false).claimed(), waiting).await;
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
     assert!(waiting.kept.is_empty());
+}
+
+/// Whether a password took that was being chosen is asked once: the server's whole log since
+/// the invitation is read for it.
+#[tokio::test]
+async fn whether_a_cut_off_claim_took_is_asked_once_where_it_did_not() {
+    let house = House::code_used();
+    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+    put(&house.asked, 0);
+    let begun = Books::offering(true).begun();
+
+    let (waiting, _) = house.look(&begun, waiting).await;
+    let (waiting, _) = house.look(&begun, waiting).await;
+    let (_, ended) = house.look(&begun, waiting).await;
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(house.asked.lock().map(|asked| *asked).ok(), Some(1));
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+}
+
+/// The code is used after the clock was set back, so the sign-in is dated before the
+/// invitation was made. It ends the code all the same.
+#[tokio::test]
+async fn a_code_used_while_the_clock_was_set_back_ends() {
+    let mut house = House::invited();
+    house.last_in = Some(ISSUED - 10);
+    let books = Books::offering(true);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let (waiting, _) = house.look(&books, waiting).await;
+    assert!(waiting.used.is_empty());
+
+    house.last_in = Some(ISSUED - 500);
+    let (waiting, _) = house.look(&books, waiting).await;
+
+    assert_eq!(waiting.used.len(), 1);
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
 }

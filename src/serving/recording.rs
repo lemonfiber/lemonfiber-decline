@@ -15,11 +15,11 @@ use crate::waiting::Noting;
 pub(super) struct Records<'a>(pub(super) &'a Path);
 
 impl Records<'_> {
-    /// The account that waits under `token` recorded as signed in to by this service `at`,
+    /// The account that waits under `token` recorded as signed in to by this service,
     /// where the record of waiting accounts can be read.
-    pub(super) async fn entered(&self, token: &TokenHash, at: u64) -> Result<bool, Unreadable> {
+    pub(super) async fn entered(&self, token: &TokenHash) -> Result<bool, Unreadable> {
         let waiting = self.waiting().await?;
-        Ok(self.note(&waiting.entered(token, at)).await)
+        Ok(self.note(&waiting.entered(token)).await)
     }
 
     /// The record `file` as `parse` reads it: what it holds, nothing where it has not been

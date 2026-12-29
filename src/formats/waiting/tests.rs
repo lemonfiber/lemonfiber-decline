@@ -1,4 +1,4 @@
-use super::{Declining, Ended, Wait, Waiting, KEPT_FOR};
+use super::{Declining, Ended, Own, Wait, Waiting, KEPT_FOR};
 use crate::formats::TokenHash;
 
 fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
@@ -8,8 +8,9 @@ fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
         allowed: Some(5),
         since: 1_000,
         opened: true,
-        ours: None,
-        own: false,
+        last_in: None,
+        ours: false,
+        own: Own::NotAsked,
         ended: ended.map(|at| Ended {
             used: Some(at),
             provider: Some("own".to_owned()),

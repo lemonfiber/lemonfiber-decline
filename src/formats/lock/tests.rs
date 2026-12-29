@@ -38,7 +38,7 @@ fn a_record_reads_back_as_it_was_written() {
     .into_iter()
     .zip(1_u64..)
     .fold(Locks::default(), |locks, (standing, at)| {
-        locks.looked_at(at, Some(lock("ana", at, false, standing)))
+        locks.looked_at((at, at), Some(lock("ana", at, false, standing)))
     });
 
     assert_eq!(Locks::read(&locks.written()).ok(), Some(locks));
@@ -58,13 +58,14 @@ fn a_record_in_another_format_or_none_at_all_is_unreadable() {
 fn an_entry_is_looked_at_once_and_all_before_the_look_began_count_as_looked_at() {
     let mut locks = Locks::default();
     locks.seen.at = 100;
-    let locks = locks.looked_at(7, None).looked_at(9, None);
-    let locks = locks.looked_at(7, None);
+    let locks = locks.looked_at((7, 100), None).looked_at((9, 100), None);
+    let locks = locks.looked_at((7, 100), None);
 
-    assert_eq!((locks.seen.at, &locks.seen.entries), (100, &vec![7, 9]));
+    assert_eq!((locks.seen.at, locks.seen.entries.len()), (100, 2));
     for (number, at, held) in [
         (7, 100, true),
-        (9, 300, true),
+        (9, 100, true),
+        (9, 300, false),
         (8, 100, false),
         (8, 101, false),
         (8, 99, true),
@@ -75,7 +76,8 @@ fn an_entry_is_looked_at_once_and_all_before_the_look_began_count_as_looked_at()
 
 #[test]
 fn an_account_has_one_unfinished_lock_which_a_newer_one_moves_on() {
-    let first = |standing| Locks::default().looked_at(1, Some(lock("AN-A", 100, true, standing)));
+    let first =
+        |standing| Locks::default().looked_at((1, 100), Some(lock("AN-A", 100, true, standing)));
     for (before, after) in [
         (Standing::Held(aside()), Standing::Taking(aside())),
         (Standing::Taking(aside()), Standing::Taking(aside())),
@@ -84,7 +86,7 @@ fn an_account_has_one_unfinished_lock_which_a_newer_one_moves_on() {
         for (at, stands_at) in [(160, 160), (90, 100)] {
             let locks = first(before.clone());
             let was = locks.left("ana").map(|one| one.until);
-            let locks = locks.looked_at(2, Some(lock("ana", at, false, Standing::Seen)));
+            let locks = locks.looked_at((2, at), Some(lock("ana", at, false, Standing::Seen)));
 
             let left = locks.left("ana");
             assert_eq!(locks.kept.len(), 1);
@@ -98,16 +100,20 @@ fn an_account_has_one_unfinished_lock_which_a_newer_one_moves_on() {
         }
     }
 
-    let over = first(Standing::Lifted).looked_at(2, Some(lock("ana", 160, false, Standing::Seen)));
+    let over =
+        first(Standing::Lifted).looked_at((2, 160), Some(lock("ana", 160, false, Standing::Seen)));
     assert_eq!(over.kept.len(), 2);
 }
 
 #[test]
 fn what_is_unfinished_comes_with_an_administrator_first() {
     let locks = Locks::default()
-        .looked_at(1, Some(lock("ana", 1, false, Standing::Held(aside()))))
-        .looked_at(2, Some(lock("ben", 2, false, Standing::Lifted)))
-        .looked_at(3, Some(lock("owner", 3, true, Standing::Taking(aside()))));
+        .looked_at((1, 1), Some(lock("ana", 1, false, Standing::Held(aside()))))
+        .looked_at((2, 2), Some(lock("ben", 2, false, Standing::Lifted)))
+        .looked_at(
+            (3, 3),
+            Some(lock("owner", 3, true, Standing::Taking(aside()))),
+        );
 
     let left: Vec<String> = locks
         .unfinished()
@@ -120,7 +126,7 @@ fn what_is_unfinished_comes_with_an_administrator_first() {
 #[test]
 fn a_lock_that_is_over_keeps_how_it_ended() {
     let locks = Locks::default()
-        .looked_at(1, Some(lock("ana", 1, false, Standing::LeftOff)))
+        .looked_at((1, 1), Some(lock("ana", 1, false, Standing::LeftOff)))
         .standing("ana", 1, &Standing::Lifted);
 
     assert_eq!(
@@ -132,8 +138,11 @@ fn a_lock_that_is_over_keeps_how_it_ended() {
 #[test]
 fn a_lock_over_for_thirty_days_goes_and_an_unfinished_one_never_does() {
     let locks = Locks::default()
-        .looked_at(1, Some(lock("ana", 100, false, Standing::Lifted)))
-        .looked_at(2, Some(lock("ben", 100, false, Standing::Held(aside()))));
+        .looked_at((1, 100), Some(lock("ana", 100, false, Standing::Lifted)))
+        .looked_at(
+            (2, 100),
+            Some(lock("ben", 100, false, Standing::Held(aside()))),
+        );
 
     assert_eq!(locks.clone().pruned(99 + KEPT_FOR).kept.len(), 2);
     let blurred = locks.clone().blurred(None, 100);
