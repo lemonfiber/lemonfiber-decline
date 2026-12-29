@@ -4,15 +4,8 @@ use serde_json::Value;
 
 use super::{nobody, FRESH_FOR, NOBODY};
 use crate::formats::lock::{Lock, SetAside, Standing, Untold};
-use crate::jellyfin::Account;
-
-/// What the server writes where an account allows any number of wrong passwords.
-const ANY_NUMBER: i64 = -1;
-
-pub(super) const PROVIDER: &str = "AuthenticationProviderId";
-const ALLOWED: &str = "LoginAttemptsBeforeLockout";
-const COUNTED: &str = "InvalidLoginAttemptCount";
-const DISABLED: &str = "IsDisabled";
+use crate::media::Account;
+use crate::policy::{unanswered as holds, with, ALLOWED, ANY_NUMBER, COUNTED, DISABLED, PROVIDER};
 
 /// How a lock that fell at `at` on an account that is off, its policy `policy`, stands at
 /// `now`: about to be held where it is fresh and the wrong passwords counted explain it.
@@ -93,14 +86,6 @@ pub(super) fn carried_on(
     }
 }
 
-/// Whether `policy` is one no password opens.
-fn holds(policy: &Value) -> bool {
-    policy
-        .get(PROVIDER)
-        .and_then(Value::as_str)
-        .is_some_and(nobody)
-}
-
 /// `policy` with the account switched on and no password opening it, the wrong ones offered
 /// meanwhile locking nothing.
 fn held(policy: Value) -> Value {
@@ -133,14 +118,4 @@ fn lifted(policy: &Value, aside: &SetAside) -> Option<Value> {
             (COUNTED, 0.into()),
         ],
     ))
-}
-
-/// `policy` with each of `fields` written.
-pub(super) fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -> Value {
-    if let Some(held) = policy.as_object_mut() {
-        for (field, value) in fields {
-            held.insert(field.to_owned(), value);
-        }
-    }
-    policy
 }

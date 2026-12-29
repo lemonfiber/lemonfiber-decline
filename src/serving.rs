@@ -6,24 +6,21 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::formats::decline::{Claimed, File, Key, Lapses, Refusals, Table};
-use crate::formats::lock::Locks;
-use crate::formats::Unreadable;
-use axum::extract::{ConnectInfo, Path as Route, State};
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
-use crate::declining::{decline, standing, Standing};
-use crate::jellyfin::Jellyfin;
-use crate::lapsing::Taking;
+use crate::formats::decline::{File, Key, Lapses, Refusals};
+use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::Unreadable;
+use crate::lapsing::{Taken, Taking};
 use crate::limit::{Limit, Limiter};
 use crate::locking::Beneath;
-use crate::page::{page, Said};
+use crate::media::MediaServer;
 use crate::settings::Settings;
 
 /// How long the media server has to answer one call. A refusal and a pass over lapsed
@@ -31,17 +28,23 @@ use crate::settings::Settings;
 /// behind it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
+mod answering;
+mod choosing;
 mod looking;
+mod recording;
 
+pub(crate) use choosing::claimed;
 pub(crate) use looking::locking;
 
-/// What every request is answered with: the settings, the rate limit, and the one
-/// lock that keeps two refusals, or a refusal and a pass over lapsed invitations, from
-/// writing at once.
+use recording::Records;
+
+/// What every request is answered with: the settings, the rate limit, and the one lock under
+/// which a password is chosen, an invitation declined or taken back, a lock carried on and
+/// what the core hands over written, one at a time.
 pub(crate) struct Service {
-    settings: Settings,
+    pub(crate) settings: Settings,
     limiter: Mutex<Limiter>,
-    recording: Mutex<()>,
+    pub(crate) recording: Mutex<()>,
 }
 
 impl Service {
@@ -55,15 +58,21 @@ impl Service {
     }
 }
 
-/// Where an invitation is declined, with `{token}` where its token goes.
-pub(crate) const PAGE: &str = "/decline/{token}";
+/// Where an invitation is answered, with `{token}` where its secret goes.
+pub(crate) const PAGE: &str = "/invitation/{token}";
 
-/// The routes the service answers: its health, the page, and the refusal.
+/// The most a form sent to the page may hold, in bytes.
+const FORM_AT_MOST: usize = 4 * 1024;
+
+/// The routes the service answers: its health, the page, a chosen password and the refusal.
 pub(crate) fn routes(service: Arc<Service>) -> Router {
     Router::new()
         .route("/health", get(health))
-        .route(PAGE, get(shown).post(declined))
+        .route(PAGE, get(answering::shown))
+        .route(&format!("{PAGE}/password"), post(answering::password))
+        .route(&format!("{PAGE}/decline"), post(answering::declined))
         .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::extract::DefaultBodyLimit::max(FORM_AT_MOST))
         .with_state(service)
 }
 
@@ -97,137 +106,6 @@ async fn health(State(service): State<Arc<Service>>) -> Json<serde_json::Value> 
     Json(serde_json::json!({ "key": key }))
 }
 
-/// The page for the invitation `token` declines.
-async fn shown(State(service): State<Arc<Service>>, Route(token): Route<String>) -> Response {
-    let (table, refusals) = files(&service.settings.config).await;
-    let standing = standing(&token, now(), &table, &refusals.unwrap_or_default());
-    answer(StatusCode::OK, &Said::Standing(&standing), &token)
-}
-
-/// Decline the invitation `token` names, and say what came of it.
-async fn declined(
-    State(service): State<Arc<Service>>,
-    ConnectInfo(from): ConnectInfo<SocketAddr>,
-    Route(token): Route<String>,
-) -> Response {
-    let at = now();
-    if !service.limiter.lock().await.admits(from.ip(), at) {
-        return answer(StatusCode::TOO_MANY_REQUESTS, &Said::Limited, &token);
-    }
-
-    let _recording = service.recording.lock().await;
-    let config = &service.settings.config;
-    let (table, refusals) = files(config).await;
-    let Some(server) = media_server(&service.settings).await else {
-        return answer(StatusCode::OK, &Said::Standing(&Standing::Refused), &token);
-    };
-
-    let (refusals, unread) = match refusals {
-        Ok(refusals) => (refusals, None),
-        Err(unreadable) => (Refusals::default(), Some(unreadable)),
-    };
-    let locks = held(config).await;
-    let server = Beneath {
-        server: &server,
-        locks: &locks,
-    };
-    let (standing, after) = decline(&token, at, &table, refusals, &server).await;
-    if standing == Standing::Declined && !refusal_recorded(config, unread, &after, at).await {
-        eprintln!("decline: the account was disabled and the refusal could not be recorded");
-    }
-    answer(StatusCode::OK, &Said::Standing(&standing), &token)
-}
-
-/// Record `refusals`, and whether they were recorded. Where the record held could not be
-/// read, it is set aside first and a fresh one started, so what it held is kept and the
-/// core reads this refusal; where it cannot be set aside, it is kept as it is and nothing
-/// is written over it.
-async fn refusal_recorded(
-    config: &Path,
-    unread: Option<Unreadable>,
-    refusals: &Refusals,
-    at: u64,
-) -> bool {
-    if let Some(unreadable) = unread {
-        if !fresh(config, File::Refusals, &unreadable, at).await {
-            return false;
-        }
-    }
-    recorded(config, File::Refusals, &refusals.written()).await
-}
-
-/// A page, with the headers that keep it from being framed, cached or used to load
-/// anything.
-fn answer(status: StatusCode, said: &Said<'_>, token: &str) -> Response {
-    let mut response = (status, page(said, token)).into_response();
-    let headers = response.headers_mut();
-    for (name, value) in [
-        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (header::CACHE_CONTROL, "no-store"),
-        (header::REFERRER_POLICY, "no-referrer"),
-        (header::X_FRAME_OPTIONS, "DENY"),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; \
-             frame-ancestors 'none'; base-uri 'none'",
-        ),
-    ] {
-        headers.insert(name, HeaderValue::from_static(value));
-    }
-    response
-}
-
-/// The core's table and the refusals recorded so far, or why they cannot be read. A
-/// table not yet written, or one that cannot be read, holds no invitation, so nothing
-/// is declined on the strength of it.
-async fn files(config: &Path) -> (Table, Result<Refusals, Unreadable>) {
-    let table = read(config, File::Table)
-        .await
-        .and_then(|text| Table::read(&text).ok())
-        .unwrap_or_else(|| Table::of(Claimed::Unknown, Vec::new()));
-    (table, record(config, File::Refusals, Refusals::read).await)
-}
-
-/// The holds that stand, or none where their record cannot be read: an account whose sign-in
-/// takes no password is then switched off where it would be removed.
-async fn held(config: &Path) -> Locks {
-    record(config, File::Locks, Locks::read)
-        .await
-        .unwrap_or_default()
-}
-
-/// The record `file` in `config` as `parse` reads it: what it holds, nothing where it has
-/// not been written, or why it cannot be read, whether as text or as a record.
-async fn record<T: Default>(
-    config: &Path,
-    file: File,
-    parse: fn(&str) -> Result<T, Unreadable>,
-) -> Result<T, Unreadable> {
-    match crate::holding::kept_in(config, file.name()).await {
-        Ok(Some(text)) => parse(&text),
-        Ok(None) => Ok(T::default()),
-        Err(error) => Err(Unreadable {
-            file: file.name(),
-            why: error.to_string(),
-        }),
-    }
-}
-
-/// The text of `file` in `config`, where it can be read.
-async fn read(config: &Path, file: File) -> Option<String> {
-    tokio::fs::read_to_string(config.join(file.name()))
-        .await
-        .ok()
-}
-
-/// Write `text` to the record `file`, whole and readable by the service's own user alone.
-async fn recorded(config: &Path, file: File, text: &str) -> bool {
-    crate::holding::replaced(config, file.name(), text)
-        .await
-        .is_ok()
-}
-
 /// How often the service looks for invitations whose window has closed.
 const PASS: Duration = Duration::from_mins(1);
 
@@ -251,7 +129,8 @@ pub(crate) async fn lapsing(service: Arc<Service>) {
 /// reaches nothing. Where the record of lapses cannot be read, the pass switches off
 /// every account it would take back, removes none, and keeps the record as it is:
 /// writing it afresh would lose what it held, and waiting for it would leave every lapsed
-/// invitation claimable. Where the record of refusals cannot be read, or one was ever set
+/// invitation claimable. Where the core's table, the claims or the record of waiting accounts
+/// cannot be read, whose accounts these are is not known, so nothing is taken back. Where the record of refusals cannot be read, or one was ever set
 /// aside, which invitations were declined is not known, and a declined one is never
 /// removed: the pass switches off and removes none, and records what it did.
 pub(crate) async fn passed(service: &Service, at: u64) -> bool {
@@ -262,8 +141,20 @@ pub(crate) async fn passed(service: &Service, at: u64) -> bool {
 /// [`passed`], where the caller holds the lock on what is recorded.
 async fn took_back(service: &Service, at: u64) -> bool {
     let config = &service.settings.config;
-    let (table, read_refusals) = files(config).await;
-    let read_lapses = record(config, File::Lapses, Lapses::read).await;
+    let records = Records(config);
+    let (table, claims, waiting) = match (
+        records.table().await,
+        records.claims().await,
+        records.waiting().await,
+    ) {
+        (Ok(table), Ok(claims), Ok(waiting)) => (table, claims, waiting),
+        (Err(why), ..) | (_, Err(why), _) | (_, _, Err(why)) => {
+            eprintln!("decline: no invitation was taken back, because {why}");
+            return true;
+        }
+    };
+    let read_refusals = records.refusals().await;
+    let read_lapses = records.lapses().await;
     let refusals = read_refusals.clone().unwrap_or_default();
     let lapses = read_lapses.clone().unwrap_or_default();
     let due = table.invitations.iter().any(|invitation| {
@@ -289,24 +180,36 @@ async fn took_back(service: &Service, at: u64) -> bool {
         }
         None => Taking::Whole,
     };
-    let locks = held(config).await;
+    let locks = records.locks().await.unwrap_or_default();
     let server = Beneath {
         server: &server,
         locks: &locks,
+        waiting: &waiting,
+    };
+    let taken = Taken {
+        refusals: &refusals,
+        claims: &claims,
+        waiting: &waiting,
     };
     let after = crate::lapsing::swept(
         at,
         &table,
-        &refusals,
+        taken,
         lapses.clone(),
         &server,
-        || table_in(config),
+        || async { records.table().await.ok() },
         taking,
     )
     .await;
-    read_lapses.is_err()
-        || after == lapses
-        || recorded(config, File::Lapses, &after.written()).await
+    read_lapses.is_err() || after == lapses || records.write(File::Lapses, &after.written()).await
+}
+
+/// The text of `file` in `config`, where it can be read.
+async fn read(config: &Path, file: File) -> Option<String> {
+    crate::holding::kept_in(config, file.name())
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Whether the record `file`, which is `unreadable`, was set aside so a fresh one can be
@@ -344,32 +247,41 @@ async fn doubt(
     }
 }
 
-/// The media server as `settings` name it, reached with the key and over TLS pinned to the
-/// certificates held, or nothing where either is not held: the key is never sent where
-/// the certificate cannot be pinned.
-async fn media_server(settings: &Settings) -> Option<Jellyfin> {
+/// The media server the core handed over last, or else the one `settings` name, reached with
+/// the key and over TLS pinned to the certificates held, or nothing where any of these cannot
+/// be had: the key is never sent where the certificate cannot be pinned.
+async fn media_server(settings: &Settings) -> Option<MediaServer> {
+    let (dialect, base) = acted_on(settings).await?;
     let key = read(&settings.config, File::Key)
         .await
         .and_then(|text| Key::read(&text).ok())?;
     let pins = read(&settings.config, File::Pins)
         .await
         .and_then(|text| crate::formats::Pins::read(&text).ok())?;
-    Some(Jellyfin {
-        base: settings.jellyfin.clone(),
+    Some(MediaServer {
+        dialect,
+        base,
         key,
         client: lemonfiber_pinned::client(pins.listed(), Some(ANSWER_WITHIN))?,
     })
 }
 
-/// The core's table as `config` holds it now, where it can be read.
-async fn table_in(config: &Path) -> Option<Table> {
-    read(config, File::Table)
-        .await
-        .and_then(|text| Table::read(&text).ok())
+/// The API and the address of the media server acted on; nothing where the core handed one
+/// over that cannot be read back, never another in its place.
+pub(crate) async fn acted_on(settings: &Settings) -> Option<(Dialect, lemonfiber_pinned::Https)> {
+    let handed = crate::holding::kept_in(&settings.config, File::Server.name());
+    match handed.await.ok()? {
+        None => Some((Dialect::default(), settings.jellyfin.clone())),
+        Some(text) => {
+            let server = ActsOn::read(&text).ok()?;
+            let base = lemonfiber_pinned::Https::parse(&server.address)?;
+            Some((server.native, base))
+        }
+    }
 }
 
 /// Seconds since the Unix epoch.
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

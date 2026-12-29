@@ -1,0 +1,634 @@
+//! Choosing a password with a personal link, on a media server that keeps passwords.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use axum::body::{to_bytes, Body};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use lemonfiber_ports::sealing::{seal, Bound};
+use lemonfiber_ports::service::{Claiming, Declining as _};
+use serde_json::{json, Value};
+use tower::ServiceExt as _;
+
+use super::super::looking::looked;
+use super::super::{passed, routes};
+use super::locking::OWN;
+use super::{now, served, service, Config, Service, NOWHERE};
+use crate::formats::claim::Claims;
+use crate::formats::decline::{File, Invitation, Refusals, Table, TokenHash, LEAST};
+use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::waiting::Waiting;
+use crate::holding::Holding;
+use crate::limit::Limit;
+use crate::locking::NOBODY;
+
+const SECRET: &str = "the-secret-of-the-link";
+const INTERIM: &str = "bcdfghjkmn";
+const MINE: &str = "a password of mine";
+const SET: &str = "Your password is set";
+const SHUT: &str = "This invitation is no longer open";
+const UNCHANGED: &str = "Your password was not changed.";
+
+/// A media server that holds one account and its password.
+struct Kept {
+    policy: Value,
+    password: String,
+    signed_in: Option<u64>,
+    asked: Vec<&'static str>,
+    silent_after: usize,
+    opens: &'static str,
+}
+
+type House = Arc<Mutex<Kept>>;
+
+/// Somebody invited just now, their house and the service beside it.
+struct Invited {
+    config: Config,
+    house: House,
+    service: Arc<Service>,
+    issued: u64,
+}
+
+fn with<T: Default>(house: &House, act: impl FnOnce(&mut Kept) -> T) -> T {
+    house
+        .lock()
+        .map(|mut house| act(&mut house))
+        .unwrap_or_default()
+}
+
+/// Whether a password opens the account, as each media server judges it.
+fn opens(house: &Kept) -> bool {
+    house.policy.get("IsDisabled") == Some(&json!(false))
+        && house.policy.get("AuthenticationProviderId") != Some(&json!(NOBODY))
+        && house.policy.get("LockedOutDate").is_none_or(|at| at == 0)
+}
+
+/// `what` noted as asked, and whether the server still answers.
+fn answers(house: &House, what: &'static str) -> bool {
+    with(house, |house| {
+        house.asked.push(what);
+        house.asked.len() <= house.silent_after
+    })
+}
+
+const SILENT: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+
+async fn read(State(house): State<House>) -> (StatusCode, Json<Value>) {
+    if !answers(&house, "read") {
+        return (SILENT, Json(Value::Null));
+    }
+    let user = with(&house, |house| {
+        let last = house.signed_in.map(crate::media::iso);
+        json!({"Id": "known", "Name": "ana", "Policy": house.policy, "LastLoginDate": last})
+    });
+    (StatusCode::OK, Json(user))
+}
+
+async fn written(State(house): State<House>, Json(policy): Json<Value>) -> StatusCode {
+    if !answers(&house, "policy") {
+        return SILENT;
+    }
+    with(&house, |house| house.policy = policy);
+    StatusCode::NO_CONTENT
+}
+
+async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (StatusCode, Json<Value>) {
+    if !answers(&house, "sign in") {
+        return (SILENT, Json(Value::Null));
+    }
+    let session = with(&house, |house| {
+        (who.get("Pw") == Some(&json!(house.password)) && opens(house))
+            .then(|| json!({"User": {"Id": house.opens}, "AccessToken": "session"}))
+    });
+    session.map_or((StatusCode::UNAUTHORIZED, Json(Value::Null)), |session| {
+        (StatusCode::OK, Json(session))
+    })
+}
+
+async fn chooses(
+    State(house): State<House>,
+    headers: HeaderMap,
+    Json(words): Json<Value>,
+) -> StatusCode {
+    let session = ["authorization", "x-emby-token"].iter().any(|name| {
+        let said = headers.get(*name).and_then(|said| said.to_str().ok());
+        said.is_some_and(|said| said.contains("session"))
+    });
+    if !session {
+        return StatusCode::FORBIDDEN;
+    }
+    if !answers(&house, "password") {
+        return SILENT;
+    }
+    let chosen = words.get("NewPw").and_then(Value::as_str);
+    with(&house, |house| {
+        if words.get("CurrentPw") == Some(&json!(house.password)) {
+            chosen.unwrap_or_default().clone_into(&mut house.password);
+        }
+    });
+    StatusCode::NO_CONTENT
+}
+
+async fn signs_out(State(house): State<House>) -> StatusCode {
+    if answers(&house, "sign out") {
+        StatusCode::NO_CONTENT
+    } else {
+        SILENT
+    }
+}
+
+fn keeping(house: &House) -> Router {
+    Router::new()
+        .route("/Users", get(|| async { Json(json!([])) }))
+        .route("/Users/{id}", get(read))
+        .route("/Users/{id}/Policy", post(written))
+        .route("/Users/{id}/Password", post(chooses))
+        .route("/Users/AuthenticateByName", post(signs_in))
+        .route("/Sessions/Logout", post(signs_out))
+        .route(
+            "/System/ActivityLog/Entries",
+            get(|| async { super::log(Vec::new()) }),
+        )
+        .with_state(house.clone())
+}
+
+fn table(issued: u64, lapses: u64, code: bool, sealed: Option<String>) -> Table {
+    let invitation = Invitation {
+        token: TokenHash::of(SECRET),
+        account: "known".to_owned(),
+        name: "Ana".to_owned(),
+        issued,
+        lapses,
+        sealed,
+        code,
+    };
+    Table::of(LEAST, vec![invitation])
+}
+
+fn sealed(issued: u64) -> Option<String> {
+    let bound = Bound {
+        account: "known",
+        issued,
+    };
+    seal(SECRET, bound, [7; 12], INTERIM)
+}
+
+/// What `password` typed twice is sent as.
+fn form(password: &str, again: &str) -> String {
+    let [password, again] = [password, again].map(|one| one.replace(' ', "+"));
+    format!("password={password}&again={again}")
+}
+
+impl Invited {
+    fn new(name: &str) -> Self {
+        Self::by(name, false)
+    }
+
+    fn by(name: &str, code: bool) -> Self {
+        let config = Config::new(&format!("choosing-{name}"));
+        let issued = now() - 60;
+        let table = table(issued, issued + 7_200, code, sealed(issued));
+        config.write(File::Table, &table.written());
+        config.write(File::Key, "the-key\n");
+        let house: House = Arc::new(Mutex::new(Kept {
+            policy: json!({
+                "IsAdministrator": false,
+                "IsDisabled": false,
+                "InvalidLoginAttemptCount": 0,
+                "LoginAttemptsBeforeLockout": 5,
+                "AuthenticationProviderId": OWN,
+            }),
+            password: INTERIM.to_owned(),
+            signed_in: None,
+            asked: Vec::new(),
+            silent_after: usize::MAX,
+            opens: "known",
+        }));
+        let server = served(&config, keeping(&house));
+        let limit = Limit {
+            asks: 100,
+            window: 60,
+        };
+        let service = service(&config, &server, limit);
+        Self {
+            config,
+            house,
+            service,
+            issued,
+        }
+    }
+
+    /// The same, somebody having signed in with its one-time code `at`, and the service having
+    /// seen that.
+    async fn with_a_code_used(name: &str, at: u64) -> Self {
+        let ana = Self::by(name, true);
+        with(&ana.house, |house| house.signed_in = Some(at));
+        assert_eq!(looked(&ana.service, at + 10).await, Ok(()));
+        assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+        ana
+    }
+
+    async fn sends(&self, path: &str, form: &str, https: bool) -> (StatusCode, String, HeaderMap) {
+        let mut request = Request::builder()
+            .method(if form.is_empty() { "GET" } else { "POST" })
+            .uri(path)
+            .header("content-type", "application/x-www-form-urlencoded");
+        if https {
+            request = request.header("x-forwarded-proto", "https");
+        }
+        let mut request = request
+            .body(Body::from(form.to_owned()))
+            .unwrap_or_default();
+        let from = SocketAddr::from((Ipv4Addr::new(192, 168, 1, 20), 50_000));
+        request.extensions_mut().insert(ConnectInfo(from));
+        let Ok(response) = routes(self.service.clone()).oneshot(request).await;
+        let (status, headers) = (response.status(), response.headers().clone());
+        let body = to_bytes(response.into_body(), usize::MAX).await;
+        let body = body.map(|body| String::from_utf8_lossy(&body).into_owned());
+        (status, body.unwrap_or_default(), headers)
+    }
+
+    /// The page after `password` was typed, and `again`.
+    async fn types(&self, password: &str, again: &str) -> String {
+        let path = format!("/invitation/{SECRET}/password");
+        self.sends(&path, &form(password, again), false).await.1
+    }
+
+    async fn chooses(&self, password: &str) -> String {
+        self.types(password, password).await
+    }
+
+    fn contract(&self) -> Holding {
+        Holding(self.service.clone())
+    }
+
+    fn password(&self) -> String {
+        with(&self.house, |house| house.password.clone())
+    }
+
+    fn policy(&self, field: &str) -> Value {
+        with(&self.house, |house| {
+            house.policy.get(field).cloned().unwrap_or_default()
+        })
+    }
+
+    /// What the media server was asked since this was last asked.
+    fn asked(&self) -> Vec<&'static str> {
+        with(&self.house, |house| std::mem::take(&mut house.asked))
+    }
+
+    fn claims(&self) -> Claims {
+        Claims::read(&self.config.read(File::Claims)).unwrap_or_default()
+    }
+}
+
+#[tokio::test]
+async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
+    let ana = Invited::new("page");
+    let (_, page, headers) = ana.sends(&format!("/invitation/{SECRET}"), "", false).await;
+    assert!(page.contains("value=\"Ana\"") && page.contains("This page is not encrypted."));
+    assert!(ana.asked().is_empty());
+    let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    assert_eq!(header("cache-control"), Some("no-store"));
+    assert_eq!(header("referrer-policy"), Some("no-referrer"));
+
+    let said = ana.chooses(MINE).await;
+
+    assert!(said.contains(SET), "{said}");
+    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(true));
+    assert!(!said.contains(MINE));
+
+    let again = ana.chooses("another password").await;
+    assert!(again.contains("This invitation was used already"));
+    assert_eq!(ana.password(), MINE);
+}
+
+#[tokio::test]
+async fn the_page_says_it_is_encrypted_where_the_proxy_says_so() {
+    let ana = Invited::new("https");
+
+    let (_, page, _) = ana.sends(&format!("/invitation/{SECRET}"), "", true).await;
+
+    assert!(page.contains("is sent encrypted."));
+}
+
+#[tokio::test]
+async fn two_that_differ_or_one_too_short_change_nothing_and_ask_the_server_nothing() {
+    let ana = Invited::new("wrong");
+    let short = "That password is too short.";
+
+    let differ = ana.types(MINE, "a password of yours").await;
+    assert!(differ.contains("These two passwords are not the same."));
+    assert!(ana.chooses("elf tekens!").await.contains(short));
+    let path = format!("/invitation/{SECRET}/password");
+    for sent in ["nothing of the kind", &"x".repeat(9_000)] {
+        assert!(ana.sends(&path, sent, false).await.1.contains(short));
+    }
+
+    assert!(ana.asked().is_empty());
+    assert!(ana.claims().claims.is_empty());
+    assert!(ana.chooses(MINE).await.contains(SET));
+}
+
+/// Whoever holds no secret of the table reads one and the same page, whatever they send.
+#[tokio::test]
+async fn everybody_without_an_open_secret_is_told_the_same_and_the_server_is_not_asked() {
+    let ana = Invited::new("strangers");
+    let (_, unknown, first) = ana.sends("/invitation/unknown", "", false).await;
+    assert!(unknown.contains(SHUT));
+
+    let lapsed = Invited::new("lapsed");
+    let over = table(lapsed.issued, now() - 5, false, sealed(lapsed.issued));
+    lapsed.config.write(File::Table, &over.written());
+
+    for (house, secret) in [(&ana, "unknown"), (&lapsed, SECRET)] {
+        for (path, sent) in [
+            ("", String::new()),
+            ("/password", form("a", "b")),
+            ("/password", form(MINE, MINE)),
+            ("/decline", "x=1".to_owned()),
+        ] {
+            let path = format!("/invitation/{secret}{path}");
+            let (status, body, headers) = house.sends(&path, &sent, false).await;
+
+            assert_eq!((status, body), (StatusCode::OK, unknown.clone()), "{path}");
+            assert_eq!(headers, first, "{path}");
+        }
+        assert!(house.asked().is_empty(), "{secret}");
+    }
+}
+
+/// A one-time code opens the account at the media server until its first use, and the link
+/// stays good after it.
+#[tokio::test]
+async fn a_code_used_on_a_television_ends_and_the_link_still_takes_a_password() {
+    let at = now();
+    let ana = Invited::with_a_code_used("code", at).await;
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(-1));
+    let used = ana.contract().claims().await.unwrap_or_default();
+    assert_eq!(used.codes.first().map(|code| code.at), Some(at));
+
+    assert!(ana.chooses(MINE).await.contains(SET));
+
+    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+}
+
+/// The one who used the code and never chose a password keeps what they have, and the code
+/// opens the account no more.
+#[tokio::test]
+async fn an_account_opened_with_a_code_is_left_as_it_is_when_its_window_closes() {
+    let ana = Invited::with_a_code_used("code-lapsed", now()).await;
+
+    let later = ana.issued + 7_300;
+    assert!(passed(&ana.service, later).await);
+    assert_eq!(looked(&ana.service, later + 10).await, Ok(()));
+
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(-1));
+}
+
+/// Declining after the code was used closes the account: what the code left behind is no sign
+/// that somebody chose a password.
+#[tokio::test]
+async fn an_account_opened_with_a_code_can_still_be_declined() {
+    let ana = Invited::with_a_code_used("code-declined", now()).await;
+
+    let path = format!("/invitation/{SECRET}/decline");
+    let (_, said, _) = ana.sends(&path, "x=1", false).await;
+
+    assert!(said.contains("You declined the invitation"), "{said}");
+    assert_eq!(ana.policy("IsDisabled"), json!(true));
+    let refusals = Refusals::read(&ana.config.read(File::Refusals)).unwrap_or_default();
+    assert!(refusals.of(&TokenHash::of(SECRET)).is_some());
+    let after = ana.chooses(MINE).await;
+    assert!(after.contains("This invitation was declined"));
+    let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+    assert_eq!(claimed, Some(Claiming::NotOpen));
+    assert_eq!(ana.password(), INTERIM);
+}
+
+/// Wrong passwords somebody else offered hold the account, and the link lifts that.
+#[tokio::test]
+async fn a_hold_for_wrong_passwords_does_not_stand_in_the_way_of_the_link() {
+    let ana = Invited::new("held");
+    let at = now();
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert("AuthenticationProviderId".to_owned(), NOBODY.into());
+            policy.insert("LoginAttemptsBeforeLockout".to_owned(), (-1).into());
+        }
+    });
+    let held = json!({
+        "format": 1,
+        "seen": {"at": at, "entries": []},
+        "unlooked_since": null,
+        "kept": [{
+            "account": "known",
+            "name": "ana",
+            "administrator": false,
+            "at": at,
+            "until": at + 900,
+            "standing": {"held": {"provider": OWN, "allowed": 5}},
+            "refused_since": null,
+        }],
+        "blurred": [],
+        "reconciled": true,
+    });
+    ana.config.write(File::Locks, &held.to_string());
+
+    assert!(ana.chooses(MINE).await.contains(SET));
+
+    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+    assert_eq!(looked(&ana.service, at + 901).await, Ok(()));
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+}
+
+/// Of two at once one succeeds, by whichever way they came.
+#[tokio::test]
+async fn of_two_claims_at_once_one_is_told_it_was_used() {
+    let ana = Invited::new("twice");
+    let holding = ana.contract();
+    let ours = "a password of ours";
+
+    let (page, app) = tokio::join!(ana.chooses(MINE), holding.claim(SECRET, ours));
+
+    let page_won = page.contains(SET);
+    assert_eq!(page.contains("used already"), !page_won);
+    let (came, password) = if page_won {
+        (Claiming::Used, MINE)
+    } else {
+        (Claiming::Claimed, ours)
+    };
+    assert_eq!(app.ok(), Some(came));
+    assert_eq!(ana.password(), password);
+    assert_eq!(ana.claims().claims.len(), 1);
+}
+
+#[tokio::test]
+async fn the_app_claims_over_the_contract_under_the_same_rules() {
+    let ana = Invited::new("contract");
+    let holding = ana.contract();
+
+    for (secret, password, came) in [
+        ("unknown", MINE, Claiming::NotOpen),
+        (SECRET, "short", Claiming::TooShort { least: 12 }),
+        (SECRET, MINE, Claiming::Claimed),
+        (SECRET, MINE, Claiming::Used),
+    ] {
+        assert_eq!(holding.claim(secret, password).await.ok(), Some(came));
+    }
+
+    let made = holding.claims().await.unwrap_or_default().claims;
+    let made = made.first().map(|one| (one.name.clone(), one.finished));
+    assert_eq!(made, Some(("Ana".to_owned(), true)));
+}
+
+/// Cut off after any of its questions, a claim either took or can be made again, unless the
+/// server did not say which.
+#[tokio::test]
+async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsaid() {
+    for silent_after in 0..14 {
+        let ana = Invited::new(&format!("silent-{silent_after}"));
+        with(&ana.house, |house| house.silent_after = silent_after);
+
+        let said = ana.chooses(MINE).await;
+        with(&ana.house, |house| house.silent_after = usize::MAX);
+
+        let took = ana.password() == MINE;
+        if said.contains(UNCHANGED) {
+            assert!(!took, "{silent_after}");
+            assert!(ana.chooses(MINE).await.contains(SET), "{silent_after}");
+        } else if said.contains(SET) {
+            assert!(took, "{silent_after}");
+        } else {
+            assert!(said.contains("used already"), "{silent_after} {said}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_invitation_whose_secret_opens_no_password_is_not_open() {
+    let ana = Invited::new("unsealed");
+    for sealed in [None, Some("nothing sealed".to_owned())] {
+        let unopened = table(ana.issued, ana.issued + 7_200, false, sealed);
+        ana.config.write(File::Table, &unopened.written());
+
+        assert!(ana.chooses(MINE).await.contains(SHUT));
+    }
+    assert!(ana.asked().is_empty());
+}
+
+#[tokio::test]
+async fn without_a_key_no_password_is_chosen_and_the_invitation_stands() {
+    let ana = Invited::new("keyless");
+    let _ = std::fs::remove_file(ana.config.0.join(File::Key.name()));
+
+    assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+    assert!(ana.claims().claims.is_empty());
+}
+
+/// A record that is there and cannot be read never reads as empty.
+#[tokio::test]
+async fn an_unreadable_table_or_record_of_claims_changes_nothing_and_says_so() {
+    for file in [File::Table, File::Claims] {
+        let ana = Invited::new(&format!("unread-{}", file.name()));
+        ana.config.write(file, "not a record");
+
+        for (path, sent) in [("", ""), ("/password", "password=a"), ("/decline", "x=1")] {
+            let path = format!("/invitation/{SECRET}{path}");
+            let (_, said, _) = ana.sends(&path, sent, false).await;
+            assert!(said.contains("The house is not answering right now"));
+        }
+        let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+        assert_eq!(claimed, Some(Claiming::Unchanged));
+        assert!(passed(&ana.service, ana.issued + 7_300).await);
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+        assert!(ana.asked().is_empty(), "{file:?}");
+        assert_eq!(ana.config.read(file), "not a record");
+    }
+}
+
+/// The record of waiting accounts is set aside where it cannot be read, and a fresh one
+/// started.
+#[tokio::test]
+async fn an_unreadable_record_of_waiting_accounts_is_set_aside() {
+    let ana = Invited::new("waiting-unread");
+    ana.config.write(File::Waiting, "not a record");
+
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    let waiting = Waiting::read(&ana.config.read(File::Waiting));
+    assert!(waiting.is_ok_and(|waiting| waiting.kept.len() == 1));
+    let names = std::fs::read_dir(&ana.config.0);
+    let aside = names.into_iter().flatten().flatten().filter(|one| {
+        let name = one.file_name();
+        name.to_string_lossy()
+            .starts_with("waiting.json.unreadable-")
+    });
+    assert_eq!(aside.count(), 1);
+}
+
+/// The account a sign-in opens has to be the invited one.
+#[tokio::test]
+async fn a_name_that_opens_another_account_changes_no_password() {
+    let ana = Invited::new("other");
+    with(&ana.house, |house| house.opens = "another");
+
+    assert!(ana.chooses(MINE).await.contains(SHUT));
+    assert_eq!(ana.password(), INTERIM);
+}
+
+/// Emby's own lock is a date, and it does not keep the link out. Emby is asked for no locks,
+/// and an account that is off is never switched on.
+#[tokio::test]
+async fn on_emby_the_link_works_through_a_lock_and_an_account_that_is_off_stays_off() {
+    for (off, said, password) in [(false, SET, MINE), (true, SHUT, INTERIM)] {
+        let ana = Invited::new(&format!("emby-{off}"));
+        with(&ana.house, |house| {
+            house.policy = json!({
+                "IsAdministrator": false,
+                "IsDisabled": off,
+                "LockedOutDate": 1_798_488_279_559_i64,
+            });
+        });
+        let address = ana.service.settings.jellyfin.to_string();
+        let server = ActsOn::at(Dialect::Emby, address);
+        ana.config.write(File::Server, &server.written());
+
+        assert!(ana.chooses(MINE).await.contains(said), "{off}");
+
+        assert_eq!(ana.policy("IsDisabled"), json!(off));
+        assert_eq!(ana.password(), password);
+        assert!(ana.contract().locks().await.is_err());
+    }
+}
+
+/// A media server handed over that cannot be read back is never replaced by the usual one.
+#[tokio::test]
+async fn a_media_server_that_cannot_be_read_back_is_not_asked() {
+    let ana = Invited::new("server-unread");
+    let plain = ActsOn::at(Dialect::Jellyfin, "http://media:8096".to_owned());
+    for text in ["nothing".to_owned(), plain.written()] {
+        ana.config.write(File::Server, &text);
+
+        assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+        assert!(ana.contract().locks().await.is_err());
+    }
+    let elsewhere = ActsOn::at(Dialect::Jellyfin, NOWHERE.to_owned());
+    ana.config.write(File::Server, &elsewhere.written());
+    assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+
+    assert!(ana.asked().is_empty());
+}

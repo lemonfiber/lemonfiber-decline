@@ -1,0 +1,118 @@
+//! What is sent as the person, to each media server, and what its answers are taken for.
+
+use std::sync::{Arc, Mutex};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+
+use super::log::answering;
+use super::{jellyfin, nowhere, Dialect, MediaServer};
+use crate::claiming::{Person as _, SignedIn};
+use crate::locking::Not;
+
+/// One question: where it went, the headers that say who asks, and its body.
+type Question = (String, Vec<(String, String)>, Value);
+type Heard = Arc<Mutex<Vec<Question>>>;
+
+const WHO: [&str; 3] = ["authorization", "x-emby-authorization", "x-emby-token"];
+
+/// A media server that answers everything with `answer`, and what it heard.
+fn saying(status: StatusCode, answer: Value) -> (MediaServer, Heard) {
+    let heard = Heard::default();
+    let hears = move |State(heard): State<Heard>,
+                      at: Uri,
+                      headers: HeaderMap,
+                      Json(body): Json<Value>| async move {
+        let who = WHO.iter().filter_map(|name| {
+            let said = headers.get(*name)?.to_str().ok()?;
+            Some(((*name).to_owned(), said.to_owned()))
+        });
+        if let Ok(mut heard) = heard.lock() {
+            heard.push((at.path().to_owned(), who.collect(), body));
+        }
+        (status, Json(answer))
+    };
+    let app = Router::new().fallback(hears).with_state(heard.clone());
+    (jellyfin(answering(app)), heard)
+}
+
+fn session() -> SignedIn {
+    SignedIn {
+        account: "known".to_owned(),
+        token: "the-session".to_owned(),
+    }
+}
+
+/// Never the key this service holds: each step is the person's own.
+#[tokio::test]
+async fn every_step_is_asked_as_the_person_in_each_servers_own_way() {
+    for dialect in [Dialect::Jellyfin, Dialect::Emby] {
+        let opened = json!({"User": {"Id": "known"}, "AccessToken": "the-session"});
+        let (mut server, heard) = saying(StatusCode::OK, opened);
+        server.dialect = dialect;
+
+        let signed = server.sign_in("ana", "until now").await.ok().flatten();
+        assert_eq!(
+            signed.map(|one| (one.account, one.token)),
+            Some(("known".to_owned(), "the-session".to_owned()))
+        );
+        assert_eq!(server.choose(&session(), "until now", "mine").await, Ok(()));
+        assert_eq!(server.sign_out(session()).await, Ok(()));
+
+        let heard = heard.lock().map(|one| one.clone()).unwrap_or_default();
+        let asked: Vec<(&str, &Value)> = heard.iter().map(|one| (one.0.as_str(), &one.2)).collect();
+        assert_eq!(
+            asked,
+            [
+                (
+                    "/Users/AuthenticateByName",
+                    &json!({"Username": "ana", "Pw": "until now"})
+                ),
+                (
+                    "/Users/known/Password",
+                    &json!({"CurrentPw": "until now", "NewPw": "mine"})
+                ),
+                ("/Sessions/Logout", &Value::Null),
+            ]
+        );
+        for (step, (_, who, _)) in heard.iter().enumerate() {
+            let names: Vec<&str> = who.iter().map(|one| one.0.as_str()).collect();
+            let said = format!("{who:?}");
+            assert!(!said.contains("the-key"));
+            assert_eq!(said.contains("the-session"), step > 0);
+            assert!(said.contains("DeviceId=\\\"lemonfiber-invitation\\\""));
+            match dialect {
+                Dialect::Jellyfin => assert_eq!(names, ["authorization"]),
+                Dialect::Emby if step == 0 => assert_eq!(names, ["x-emby-authorization"]),
+                Dialect::Emby => assert_eq!(names, ["x-emby-authorization", "x-emby-token"]),
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
+    let (refuses, _) = saying(StatusCode::UNAUTHORIZED, Value::Null);
+    let refused = refuses.sign_in("ana", "wrong").await;
+    assert!(refused.is_ok_and(|signed| signed.is_none()));
+
+    for (status, answer, not) in [
+        (StatusCode::FORBIDDEN, json!({}), Not::Given),
+        (StatusCode::SERVICE_UNAVAILABLE, json!({}), Not::Answered),
+        (StatusCode::OK, json!({"User": {"Id": "known"}}), Not::Given),
+        (StatusCode::OK, json!({"AccessToken": "one"}), Not::Given),
+    ] {
+        let (server, _) = saying(status, answer);
+        assert_eq!(server.sign_in("ana", "any").await.err(), Some(not));
+    }
+
+    let away = jellyfin(nowhere());
+    assert_eq!(away.sign_in("ana", "any").await.err(), Some(Not::Answered));
+    assert_eq!(
+        away.choose(&session(), "one", "two").await,
+        Err(Not::Answered)
+    );
+    assert_eq!(away.sign_out(session()).await, Err(Not::Answered));
+}

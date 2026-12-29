@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::formats::decline::{
-    Claimed, File, Invitation, Key, Lapses, Outcome, Refusals, Table, TokenHash,
+    File, Invitation, Key, Lapses, Outcome, Refusals, Table, TokenHash, LEAST,
 };
 use axum::body::{to_bytes, Body};
 use axum::extract::ConnectInfo;
@@ -18,6 +18,7 @@ use super::{answers_ok, lapsing, now, passed, routes, Service};
 use crate::limit::Limit;
 use crate::settings::Settings;
 
+mod choosing;
 mod living;
 mod locking;
 
@@ -68,13 +69,15 @@ impl Config {
 
     fn with_invitation(self) -> Self {
         let table = Table::of(
-            Claimed::HasPassword,
+            LEAST,
             vec![Invitation {
                 token: TokenHash::of("token"),
                 account: "known".to_owned(),
                 name: "Ana".to_owned(),
                 issued: now() - 60,
                 lapses: now() + 3_600,
+                sealed: None,
+                code: false,
             }],
         );
         self.write(File::Table, &table.written());
@@ -189,12 +192,12 @@ async fn the_page_shows_an_open_invitation_and_locks_itself_down() {
     let (status, body, policy) = asked(
         service(&config, "", Limit::standard()),
         "GET",
-        "/decline/token",
+        "/invitation/token",
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("as Ana."));
+    assert!(body.contains("value=\"Ana\""));
     assert!(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"));
 }
 
@@ -205,11 +208,11 @@ async fn with_no_table_written_nothing_is_open() {
     let (_, body, _) = asked(
         service(&config, "", Limit::standard()),
         "GET",
-        "/decline/token",
+        "/invitation/token",
     )
     .await;
 
-    assert!(body.contains("This invitation is no longer open."));
+    assert!(body.contains("This invitation is no longer open"));
 }
 
 #[tokio::test]
@@ -221,12 +224,12 @@ async fn a_refusal_disables_the_account_and_is_recorded_for_the_core() {
     let (status, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("You declined the invitation."));
+    assert!(body.contains("You declined the invitation"));
     let recorded = Refusals::read(&config.read(File::Refusals));
     assert!(recorded.is_ok_and(|refusals| refusals.of(&TokenHash::of("token")).is_some()));
     assert_eq!(config.mode(File::Refusals), 0o600);
@@ -234,10 +237,10 @@ async fn a_refusal_disables_the_account_and_is_recorded_for_the_core() {
     let (_, again, _) = asked(
         service(&config, &server, Limit::standard()),
         "GET",
-        "/decline/token",
+        "/invitation/token",
     )
     .await;
-    assert!(again.contains("This invitation was already declined."));
+    assert!(again.contains("This invitation was declined"));
 }
 
 #[tokio::test]
@@ -247,11 +250,11 @@ async fn without_its_key_the_service_declines_nothing() {
     let (_, body, _) = asked(
         service(&config, "", Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
 
-    assert!(body.contains("This invitation cannot be declined here."));
+    assert!(body.contains("This invitation cannot be declined here"));
     assert!(config.read(File::Refusals).is_empty());
 }
 
@@ -277,10 +280,10 @@ async fn without_a_pinned_certificate_the_key_is_never_sent() {
         let (_, body, _) = asked(
             service(&config, &server, Limit::standard()),
             "POST",
-            "/decline/token",
+            "/invitation/token/decline",
         )
         .await;
-        assert!(body.contains("This invitation cannot be declined here."));
+        assert!(body.contains("This invitation cannot be declined here"));
     }
     assert!(config.read(File::Refusals).is_empty());
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
@@ -299,11 +302,11 @@ async fn a_media_server_presenting_another_certificate_is_never_sent_the_key() {
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
 
-    assert!(body.contains("The media server did not answer, so nothing was declined."));
+    assert!(body.contains("Nothing was declined."));
     assert!(config.read(File::Refusals).is_empty());
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
 }
@@ -320,11 +323,11 @@ async fn a_refusal_over_the_limit_is_turned_away() {
         },
     );
 
-    let _ = asked(limited.clone(), "POST", "/decline/other").await;
-    let (status, body, _) = asked(limited, "POST", "/decline/other").await;
+    let _ = asked(limited.clone(), "POST", "/invitation/other/decline").await;
+    let (status, body, _) = asked(limited, "POST", "/invitation/other/decline").await;
 
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(body.contains("Try again in a minute."));
+    assert!(body.contains("Wait a minute, then try again."));
 }
 
 #[tokio::test]
@@ -459,12 +462,12 @@ async fn a_refusal_that_cannot_be_recorded_still_says_what_was_done() {
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
     let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
 
-    assert!(body.contains("You declined the invitation."));
+    assert!(body.contains("You declined the invitation"));
     assert!(config.read(File::Refusals).is_empty());
 }
 
@@ -478,11 +481,11 @@ async fn a_record_of_refusals_that_cannot_be_read_is_set_aside_and_a_fresh_one_s
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
 
-    assert!(body.contains("You declined the invitation."));
+    assert!(body.contains("You declined the invitation"));
     assert_eq!(
         writes.lock().map(|one| one.clone()).unwrap_or_default(),
         vec!["disable".to_owned()]
@@ -506,12 +509,12 @@ async fn a_record_of_refusals_that_can_be_neither_read_nor_set_aside_is_kept_as_
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
     let _ = std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(0o755));
 
-    assert!(body.contains("You declined the invitation."));
+    assert!(body.contains("You declined the invitation"));
     assert_eq!(
         writes.lock().map(|one| one.clone()).unwrap_or_default(),
         vec!["disable".to_owned()]
@@ -533,11 +536,11 @@ async fn a_record_of_refusals_that_is_there_and_is_no_text_is_set_aside_and_a_fr
     let (_, body, _) = asked(
         service(&config, &server, Limit::standard()),
         "POST",
-        "/decline/token",
+        "/invitation/token/decline",
     )
     .await;
 
-    assert!(body.contains("You declined the invitation."));
+    assert!(body.contains("You declined the invitation"));
     assert_eq!(
         writes.lock().map(|one| one.clone()).unwrap_or_default(),
         vec!["disable".to_owned()]
@@ -571,13 +574,15 @@ fn jellyfin_holding_an_offer(config: &Config) -> String {
 fn lapsed(name: &str) -> Config {
     let config = Config::new(name);
     let table = Table::of(
-        Claimed::HasPassword,
+        LEAST,
         vec![Invitation {
             token: TokenHash::of("token"),
             account: "known".to_owned(),
             name: "Ana".to_owned(),
             issued: now() - 3_600,
             lapses: now() - 60,
+            sealed: None,
+            code: false,
         }],
     );
     config.write(File::Table, &table.written());

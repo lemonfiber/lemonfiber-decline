@@ -15,7 +15,8 @@
 use serde_json::Value;
 
 use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
-use crate::jellyfin::{normalised, Account, By, Server, Silent};
+use crate::formats::waiting::Waiting;
+use crate::media::{normalised, Account, By, Server, Silent};
 
 mod carrying;
 
@@ -95,7 +96,7 @@ pub(crate) enum Short {
 
 impl Short {
     /// Why a pass ends on `not`, where it does: on what holds for every account.
-    const fn of(not: Not) -> Option<Self> {
+    pub(crate) const fn of(not: Not) -> Option<Self> {
         match not {
             Not::Answered => Some(Self::Silent),
             Not::Keyed => Some(Self::Keyless),
@@ -346,24 +347,59 @@ pub(crate) fn nobody(provider: &str) -> bool {
     provider.eq_ignore_ascii_case(NOBODY)
 }
 
-/// The media server, each account a hold stands on answered as it was before the hold: by
-/// the provider that was set aside.
+/// The media server, each account this service shut answered as it was before: signed in by
+/// the provider a hold or the end of a one-time code set aside.
 ///
-/// A hold is this service's own doing and no sign that somebody claimed the account, so an
-/// invitation declined or lapsed meanwhile is judged as if there were none.
+/// Both are this service's own doing and no sign that somebody claimed the account, so an
+/// invitation declined or lapsed meanwhile is judged as if there were neither. The accounts
+/// it lists as shut are those no one-time code explains.
 pub(crate) struct Beneath<'a, S> {
     /// The media server.
     pub(crate) server: &'a S,
     /// The holds that stand.
     pub(crate) locks: &'a Locks,
+    /// The accounts whose invitation is open.
+    pub(crate) waiting: &'a Waiting,
+}
+
+impl<S> Beneath<'_, S> {
+    /// What signed `account` in before this service set it aside.
+    fn aside(&self, account: &str) -> Option<&str> {
+        let held = self.locks.aside(account).map(|aside| &aside.provider);
+        let ended = || self.waiting.ended(account)?.provider.as_ref();
+        held.or_else(ended).map(String::as_str)
+    }
+}
+
+impl<S: Locking> Locking for Beneath<'_, S> {
+    async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
+        self.server.locked_since(since).await
+    }
+
+    async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
+        self.server.account_of(id).await
+    }
+
+    async fn shut(&self) -> Result<Vec<Account>, Not> {
+        let mut shut = self.server.shut().await?;
+        shut.retain(|one| {
+            let id = one.id.as_deref();
+            id.is_none_or(|id| !self.waiting.explains(id))
+        });
+        Ok(shut)
+    }
+
+    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
+        self.server.rewrite(id, policy).await
+    }
 }
 
 impl<S: Server> Server for Beneath<'_, S> {
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
         let answered = self.server.account(id).await?;
-        Ok(answered.map(|account| match self.locks.aside(id) {
-            Some(aside) if account.signed_in_by == By::Nobody => Account {
-                signed_in_by: By::named(&aside.provider),
+        Ok(answered.map(|account| match self.aside(id) {
+            Some(provider) if account.signed_in_by == By::Nobody => Account {
+                signed_in_by: By::named(provider),
                 ..account
             },
             _ => account,
@@ -372,6 +408,10 @@ impl<S: Server> Server for Beneath<'_, S> {
 
     async fn claimed_since(&self, id: &str, since: u64) -> Result<bool, Not> {
         self.server.claimed_since(id, since).await
+    }
+
+    fn logs_by_account(&self) -> bool {
+        self.server.logs_by_account()
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {

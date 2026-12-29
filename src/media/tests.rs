@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use crate::formats::decline::Key;
+use crate::formats::server::Dialect;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
@@ -10,8 +11,9 @@ use serde_json::{json, Value};
 
 mod listing;
 mod log;
+mod person;
 
-use super::{account, claimed, disabled, iso, locked, seconds, By, Jellyfin, Server, Silent};
+use super::{account, claimed, disabled, iso, locked, seconds, By, MediaServer, Server, Silent};
 use crate::locking::{Entry, Locking as _, Not};
 
 #[test]
@@ -235,8 +237,9 @@ fn fake(status: StatusCode) -> (Reached, Ear) {
     )
 }
 
-fn jellyfin(reached: Reached) -> Jellyfin {
-    Jellyfin {
+fn jellyfin(reached: Reached) -> MediaServer {
+    MediaServer {
+        dialect: Dialect::Jellyfin,
         base: Https::parse(&reached.base).unwrap_or_else(|| unreachable!("an HTTPS address")),
         key: Key::read("the-key").unwrap_or_else(|_| unreachable!("a key")),
         client: lemonfiber_pinned::client(&[reached.pin], None)

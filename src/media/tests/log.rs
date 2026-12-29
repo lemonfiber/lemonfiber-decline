@@ -8,7 +8,7 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::super::{iso, seconds, Server as _, PAGE};
-use super::{jellyfin, nowhere, Reached};
+use super::{jellyfin, nowhere, Dialect, Reached};
 use crate::locking::{Locking as _, Not};
 
 /// When the invitation was issued.
@@ -127,4 +127,37 @@ async fn a_log_that_cannot_be_read_whole_says_nothing() {
         assert_eq!(claimed, Err(Not::Given), "{answer}");
         assert_eq!(locked, Err(Not::Given), "{answer}");
     }
+}
+
+/// Emby names a password that moved and not whose, so an account counts as unclaimed only
+/// where nobody's moved since the invitation and its log reaches back to before that.
+#[tokio::test]
+async fn emby_says_nobody_claimed_only_where_no_password_moved_at_all() {
+    let moved = |after| {
+        let mut entry = entry(2, "user.passwordchanged", after);
+        if let Some(fields) = entry.as_object_mut() {
+            fields.remove("UserId");
+        }
+        entry
+    };
+    let mut undated = moved(60);
+    if let Some(fields) = undated.as_object_mut() {
+        fields.insert("Date".to_owned(), json!("one day"));
+    }
+    for (entries, said) in [
+        (vec![entry(1, "user.created", -60)], Ok(false)),
+        (vec![moved(-30), entry(1, "user.created", -60)], Ok(false)),
+        (
+            vec![moved(60), entry(1, "user.created", -60)],
+            Err(Not::Given),
+        ),
+        (vec![entry(1, "user.created", 60)], Err(Not::Given)),
+    ] {
+        let mut server = jellyfin(keeping(entries));
+        server.dialect = Dialect::Emby;
+
+        assert_eq!(server.claimed_since("known", ISSUED).await, said);
+        assert!(!server.logs_by_account());
+    }
+    assert!(super::super::somebodys_moved(&[undated], ISSUED));
 }

@@ -2,10 +2,11 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::carrying::{self, PROVIDER};
 use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
 use crate::formats::lock::{Locks, Standing, Untold};
-use crate::jellyfin::{Account, By, Silent};
+use crate::formats::waiting::Waiting;
+use crate::media::{Account, By, Silent};
+use crate::policy::{self, PROVIDER};
 
 mod again;
 mod many;
@@ -127,6 +128,7 @@ impl Locking for House {
                 .get(PROVIDER)
                 .and_then(Value::as_str)
                 .map_or(By::Own, By::named),
+            signed_in: None,
             seen: true,
             administrator: self.administrator,
             disabled: policy.get("IsDisabled") == Some(&json!(true)),
@@ -562,7 +564,7 @@ async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
     }
 }
 
-impl crate::jellyfin::Server for House {
+impl crate::media::Server for House {
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
         Ok(self.account_of(id).await?)
     }
@@ -582,14 +584,16 @@ impl crate::jellyfin::Server for House {
 
 #[tokio::test]
 async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
-    use crate::jellyfin::Server as _;
+    use crate::media::Server as _;
     for (provider, by) in [(OWN, By::Own), ("Ldap", By::Another)] {
         let house = House::locked().but(PROVIDER, json!(provider));
         let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
         let none = Locks::default();
+        let waiting = Waiting::default();
         let beneath = |locks| Beneath {
             server: &house,
             locks,
+            waiting: &waiting,
         };
 
         let known = beneath(&locks).account("8C7A").await;
@@ -606,12 +610,12 @@ async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
 #[test]
 fn a_policy_that_holds_no_fields_is_left_as_it_is() {
     for policy in [json!(null), json!("none"), json!([1])] {
-        let written = carrying::with(policy.clone(), [(PROVIDER, json!(NOBODY))]);
+        let written = policy::with(policy.clone(), [(PROVIDER, json!(NOBODY))]);
 
         assert_eq!(written, policy);
     }
     assert_eq!(
-        carrying::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
+        policy::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
         json!({"Kept": 3, PROVIDER: NOBODY})
     );
 }

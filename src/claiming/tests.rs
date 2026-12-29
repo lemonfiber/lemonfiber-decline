@@ -6,8 +6,8 @@ use super::{chosen, Chosen, Person, Recording, SignedIn};
 use crate::formats::claim::{ChosenAt, Claims};
 use crate::formats::decline::Invitation;
 use crate::formats::TokenHash;
-use crate::jellyfin::{Account, By, Server, Silent};
 use crate::locking::Not;
+use crate::media::{Account, By, Server, Silent};
 
 const INTERIM: &str = "nobody was told this";
 const CHOSEN: &str = "a password of mine";
@@ -40,6 +40,7 @@ impl House {
                 id: Some("8C-7A".to_owned()),
                 name: Some("ana".to_owned()),
                 signed_in_by: By::Own,
+                signed_in: None,
                 seen: false,
                 administrator: false,
                 disabled: false,
@@ -86,7 +87,7 @@ impl House {
         chosen(
             (1_500, ChosenAt::Page),
             &invitation(),
-            (INTERIM, password),
+            (INTERIM, password, 12),
             claims,
             self,
             self,
@@ -102,6 +103,8 @@ fn invitation() -> Invitation {
         name: "Ana".to_owned(),
         issued: 1_000,
         lapses: 2_000,
+        sealed: None,
+        code: false,
     }
 }
 
@@ -232,7 +235,7 @@ async fn a_password_shorter_than_twelve_characters_changes_nothing() {
     let house = House::invited();
 
     let (short, _) = house.choose_one("elf tekens!", Claims::default()).await;
-    assert_eq!(short, Chosen::TooShort);
+    assert_eq!(short, Chosen::TooShort(12));
     assert!(house.happened().is_empty());
 
     let (wide, _) = house.choose_one("éééééééééééé", Claims::default()).await;

@@ -11,11 +11,8 @@
 
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::Invitation;
-use crate::jellyfin::{normalised, By, Server};
 use crate::locking::Not;
-
-/// The fewest characters a chosen password may have.
-pub(crate) const LEAST: usize = 12;
+use crate::media::{normalised, By, Server};
 
 /// Somebody signed in to their own account.
 pub(crate) struct SignedIn {
@@ -54,7 +51,7 @@ pub(crate) enum Chosen {
     /// The account cannot be claimed with it.
     NotOpen,
     /// The password is too short, and nothing changed.
-    TooShort,
+    TooShort(u32),
     /// The media server did not do it, and nothing changed.
     Unchanged,
 }
@@ -64,7 +61,7 @@ pub(crate) enum Chosen {
 pub(crate) async fn chosen(
     (now, by): (u64, ChosenAt),
     invitation: &Invitation,
-    (interim, chosen): (&str, &str),
+    (interim, chosen, least): (&str, &str, u32),
     claims: Claims,
     server: &(impl Server + Person),
     recording: &impl Recording,
@@ -72,8 +69,8 @@ pub(crate) async fn chosen(
     if claims.of(&invitation.token).is_some() {
         return (Chosen::Used, claims);
     }
-    if chosen.chars().count() < LEAST {
-        return (Chosen::TooShort, claims);
+    if too_short(chosen, least) {
+        return (Chosen::TooShort(least), claims);
     }
     let name = match claimable(invitation, server).await {
         Ok(name) => name,
@@ -115,6 +112,11 @@ pub(crate) async fn chosen(
             }
         }
     }
+}
+
+/// Whether `chosen` has fewer characters than `least`.
+pub(crate) fn too_short(chosen: &str, least: u32) -> bool {
+    u32::try_from(chosen.chars().count()).is_ok_and(|count| count < least)
 }
 
 /// The name the account of `invitation` signs in under, where it can be claimed, or why it

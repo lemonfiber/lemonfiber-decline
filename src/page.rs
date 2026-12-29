@@ -1,54 +1,179 @@
-//! The page the decline address answers with, in the words the maintainer approved.
+//! The page an invitation's personal link opens, in the words the maintainer approved.
+//!
+//! It loads nothing and runs no script, so it reads the same on an old phone, with large text
+//! and to a screen reader.
 
 use crate::declining::Standing;
+use crate::serving::PAGE;
 
 /// The page's title, in every state.
-const TITLE: &str = "Decline an invitation";
+const TITLE: &str = "Your invitation";
 
-/// What the page says, for a standing, or for a request over the rate limit.
+/// What stood in the way of a password somebody typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wrong {
+    /// It has too few characters.
+    Short,
+    /// The two typed are not the same.
+    Differ,
+    /// The media server did not do it, and nothing changed.
+    Unanswered,
+}
+
+/// The page that asks for a password.
+pub(crate) struct Asked<'a> {
+    /// The invitation's secret, as the address holds it.
+    pub(crate) token: &'a str,
+    /// Who the invitation is for.
+    pub(crate) name: &'a str,
+    /// The fewest characters a password may have.
+    pub(crate) least: u32,
+    /// Whether what is typed crosses the network encrypted.
+    pub(crate) encrypted: bool,
+    /// What stood in the way of the password typed just now.
+    pub(crate) wrong: Option<Wrong>,
+}
+
+/// What the page says.
 pub(crate) enum Said<'a> {
-    /// Where the invitation stands.
-    Standing(&'a Standing),
-    /// Too many requests from one address.
+    /// That a password may be chosen.
+    Asked(Asked<'a>),
+    /// That the password of the account called this was set.
+    Chosen(String),
+    /// Where the invitation stands, where it is not open.
+    Standing(Standing),
+    /// That nothing can be told now, whoever asks.
+    Untold,
+    /// That one address asked too often.
     Limited,
 }
 
-/// The whole page for what is said, with `token`'s form where it is still open.
-pub(crate) fn page(said: &Said<'_>, token: &str) -> String {
-    let body = match said {
-        Said::Standing(Standing::Open(name)) => format!(
-            "<p>You were invited to watch on this household's media server as {}.</p>\n\
-             <form method=\"post\" action=\"{}\">\
-             <button type=\"submit\">Decline the invitation</button></form>\n\
-             <p class=\"small\">Declining closes this invitation and the account made for it. \
-             Whoever invited you will see that you declined.</p>",
-            escaped(name),
-            crate::serving::PAGE.replace("{token}", &escaped(token))
+/// The whole page for what is `said`.
+pub(crate) fn page(said: &Said<'_>) -> String {
+    let (heading, body) = match said {
+        Said::Asked(asked) => ("Choose your password", form(asked)),
+        Said::Chosen(name) => (
+            "Your password is set",
+            format!(
+                "<p>Sign in as <strong>{}</strong> with the password you just chose, on your \
+                 phone, your computer or your television.</p>\n\
+                 <p>You can close this page. This invitation is used now.</p>",
+                escaped(name)
+            ),
         ),
-        Said::Standing(Standing::Declined) => paragraph(
-            "You declined the invitation. The account made for you can no longer be signed in to.",
+        Said::Standing(standing) => stands(standing),
+        Said::Untold => (
+            "The house is not answering right now",
+            paragraph("Try again in a moment. Nothing was changed."),
         ),
-        Said::Standing(Standing::AlreadyDeclined) => {
-            paragraph("This invitation was already declined.")
-        }
-        Said::Standing(Standing::NoLongerOpen) => paragraph("This invitation is no longer open."),
-        Said::Standing(Standing::Accepted) => paragraph(
-            "This invitation was accepted, so it cannot be declined here. \
-             Ask whoever invited you to remove the account.",
+        Said::Limited => (
+            "That was too often",
+            paragraph("Wait a minute, then try again."),
         ),
-        Said::Standing(Standing::Silent) => paragraph(
-            "The media server did not answer, so nothing was declined. \
-             Try again in a little while.",
-        ),
-        Said::Standing(Standing::Refused) => paragraph("This invitation cannot be declined here."),
-        Said::Limited => paragraph("Try again in a minute."),
     };
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n\
-         <title>{TITLE}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n\
-         <h1>{TITLE}</h1>\n{body}\n</main>\n</body>\n</html>\n"
+         <title>{heading} - {TITLE}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n\
+         <h1>{heading}</h1>\n{body}\n</main>\n</body>\n</html>\n"
+    )
+}
+
+/// The heading and the words for an invitation that stands as `standing`.
+fn stands(standing: &Standing) -> (&'static str, String) {
+    let (heading, words) = match standing {
+        Standing::Open(_) | Standing::NoLongerOpen => (
+            "This invitation is no longer open",
+            "If you already chose a password, sign in with it. If not, ask whoever sent the \
+             invitation for a new one.",
+        ),
+        Standing::Accepted => (
+            "This invitation was used already",
+            "If that was you, sign in with the password you chose. If it wasn't you, tell \
+             whoever sent it.",
+        ),
+        Standing::Declined => (
+            "You declined the invitation",
+            "The account made for you can no longer be signed in to.",
+        ),
+        Standing::AlreadyDeclined => (
+            "This invitation was declined",
+            "If you changed your mind, ask whoever sent it for a new one.",
+        ),
+        Standing::Silent => (
+            "The house is not answering right now",
+            "Nothing was declined. Try again in a moment.",
+        ),
+        Standing::Refused => (
+            "This invitation cannot be declined here",
+            "Tell whoever sent it that you don't want the account.",
+        ),
+    };
+    (heading, paragraph(words))
+}
+
+/// The form a password is chosen with, and the one that declines.
+fn form(asked: &Asked<'_>) -> String {
+    let name = escaped(asked.name);
+    let action = PAGE.replace("{token}", &escaped(asked.token));
+    let least = asked.least;
+    let network = if asked.encrypted {
+        "What you type on this page is sent encrypted."
+    } else {
+        "This page is not encrypted. Somebody listening in on this network could read what you \
+         type, so choose a password you use nowhere else."
+    };
+    let (alert, invalid) = asked.wrong.map_or_else(Default::default, |wrong| {
+        let (what, then) = match wrong {
+            Wrong::Short => (
+                "That password is too short.",
+                format!("Choose one of at least {least} characters."),
+            ),
+            Wrong::Differ => (
+                "These two passwords are not the same.",
+                "Type them again.".to_owned(),
+            ),
+            Wrong::Unanswered => (
+                "The house is not answering right now.",
+                "Your password was not changed. Your invitation still stands. Try again in a \
+                 moment."
+                    .to_owned(),
+            ),
+        };
+        let invalid = if wrong == Wrong::Unanswered {
+            ""
+        } else {
+            " aria-invalid=\"true\""
+        };
+        (
+            format!("<p class=\"wrong\" role=\"alert\"><strong>{what}</strong> {then}</p>\n"),
+            invalid,
+        )
+    });
+    format!(
+        "{alert}<p>You were invited to watch on this household's media server. Choose a \
+         password for your account. You will sign in with it from now on.</p>\n\
+         <p class=\"network\">{network}</p>\n\
+         <form method=\"post\" action=\"{action}/password\">\n\
+         <label for=\"name\">Your name</label>\n\
+         <input id=\"name\" type=\"text\" value=\"{name}\" autocomplete=\"username\" readonly>\n\
+         <label for=\"password\">A new password</label>\n\
+         <input id=\"password\" name=\"password\" type=\"password\" \
+         autocomplete=\"new-password\" aria-describedby=\"length\"{invalid} required>\n\
+         <p id=\"length\" class=\"small\">At least {least} characters. A few words in a row are \
+         easy to remember.</p>\n\
+         <label for=\"again\">The same password again</label>\n\
+         <input id=\"again\" name=\"again\" type=\"password\" \
+         autocomplete=\"new-password\"{invalid} required>\n\
+         <p>You also use this name and password on your television.</p>\n\
+         <button type=\"submit\">Choose this password</button>\n</form>\n\
+         <section aria-labelledby=\"no\">\n<h2 id=\"no\">Don't want this?</h2>\n\
+         <p>Declining closes this invitation and the account made for it. Whoever invited you \
+         will see that you declined.</p>\n\
+         <form method=\"post\" action=\"{action}/decline\">\
+         <button type=\"submit\" class=\"quiet\">Decline the invitation</button></form>\n\
+         </section>"
     )
 }
 
@@ -73,13 +198,36 @@ fn escaped(text: &str) -> String {
     out
 }
 
-/// The page's look: readable on a phone, in either colour scheme, with nothing fetched.
+/// The page's look: readable on a small phone and with large text, in either colour scheme.
 const STYLE: &str = "\
-:root{color-scheme:light dark;font-family:system-ui,sans-serif;line-height:1.5}\
-body{margin:0;padding:2rem 1rem}main{max-width:32rem;margin:0 auto}\
-h1{font-size:1.5rem}button{font:inherit;padding:.6rem 1.2rem;border-radius:.4rem;\
-border:1px solid currentColor;background:none;color:inherit;cursor:pointer}\
-.small{font-size:.9rem;opacity:.8}";
+:root{color-scheme:light dark;--line:#6b7280;--act:#1d4ed8;--on:#fff;--wrong:#b91c1c}\
+@media (prefers-color-scheme:dark){:root{--line:#9ca3af;--act:#93c5fd;--on:#111827;\
+--wrong:#fca5a5}}\
+*{box-sizing:border-box}\
+body{margin:0;padding:1.5rem 1rem 3rem;font:100%/1.5 system-ui,-apple-system,sans-serif;\
+overflow-wrap:break-word}\
+main{max-width:30rem;margin:0 auto}\
+h1{font-size:1.6rem;line-height:1.25;margin:0 0 1rem}\
+h2{font-size:1.15rem;margin:0 0 .5rem}\
+label{display:block;font-weight:600;margin:1.25rem 0 .35rem}\
+input,button{font:inherit;width:100%;min-height:3rem;border-radius:.5rem}\
+input{padding:.6rem .75rem;border:1px solid #6b7280;border:1px solid var(--line);\
+background:transparent;color:inherit}\
+input[readonly]{border-style:dashed}\
+input[aria-invalid]{border:2px solid #b91c1c;border:2px solid var(--wrong)}\
+button{margin-top:.5rem;padding:.6rem 1rem;border:1px solid #1d4ed8;\
+border:1px solid var(--act);background:#1d4ed8;background:var(--act);color:#fff;\
+color:var(--on);font-weight:600;cursor:pointer}\
+button.quiet{background:transparent;color:inherit;border-color:#6b7280;\
+border-color:var(--line);font-weight:400}\
+input:focus,button:focus{outline:3px solid #1d4ed8;outline:3px solid var(--act);\
+outline-offset:2px}\
+section{margin-top:2.5rem;padding-top:1.5rem;border-top:1px solid #6b7280;\
+border-top:1px solid var(--line)}\
+.small{font-size:.95rem;margin:.4rem 0 0}\
+.network{padding-left:.75rem;border-left:4px solid #6b7280;border-left:4px solid var(--line)}\
+.wrong{padding:.75rem;border:2px solid #b91c1c;border:2px solid var(--wrong);\
+border-radius:.5rem}";
 
 #[cfg(test)]
 mod tests;

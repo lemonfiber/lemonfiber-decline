@@ -12,7 +12,8 @@ use super::super::looking::looked;
 use super::super::passed;
 use super::locking::OWN;
 use super::{asked, now, served, service, Config, Service};
-use crate::formats::decline::{Claimed, File, Invitation, Table, TokenHash};
+use crate::formats::claim::{ChosenAt, Claim, Claims};
+use crate::formats::decline::{File, Invitation, Table, TokenHash, LEAST};
 use crate::limit::Limit;
 use crate::locking::NOBODY;
 
@@ -26,6 +27,7 @@ const ALLOWED: u64 = 5;
 /// A media server that holds one account and locks it itself, as Jellyfin 12 does.
 struct Kept {
     policy: Option<Value>,
+    signed_in: Option<u64>,
     log: Vec<Value>,
 }
 
@@ -45,13 +47,15 @@ impl Life {
         let config = Config::new(name);
         let invited = now();
         let table = Table::of(
-            Claimed::HasPassword,
+            LEAST,
             vec![Invitation {
                 token: TokenHash::of("token"),
                 account: "known".to_owned(),
                 name: "Ana".to_owned(),
                 issued: invited,
                 lapses: invited + 2 * DAY,
+                sealed: None,
+                code: false,
             }],
         );
         config.write(File::Table, &table.written());
@@ -64,6 +68,7 @@ impl Life {
                 "LoginAttemptsBeforeLockout": ALLOWED,
                 "AuthenticationProviderId": OWN,
             })),
+            signed_in: None,
             log: Vec::new(),
         }));
         let server = served(&config, answering(&house));
@@ -90,14 +95,39 @@ impl Life {
             "Id": number,
             "Type": what,
             "UserId": "known",
-            "Date": crate::jellyfin::iso(at),
+            "Date": crate::media::iso(at),
         }));
     }
 
-    /// The person sets a password of their own.
-    fn claims(&self, after: u64) {
+    /// The person sets a password of their own at the media server itself.
+    fn sets_one_there(&self, after: u64) {
         let at = self.invited + after;
         self.with(|house| Self::logged(house, "UserPasswordChanged", at));
+    }
+
+    /// The person chooses a password with their invitation.
+    fn claims(&self, after: u64) {
+        self.sets_one_there(after);
+        let claims = Claims::default().with(Claim {
+            token: TokenHash::of("token"),
+            account: "known".to_owned(),
+            name: "Ana".to_owned(),
+            at: self.invited + after,
+            by: ChosenAt::Page,
+            finished: true,
+        });
+        self.config.write(File::Claims, &claims.written());
+    }
+
+    /// Somebody signs in on a television with the one-time code they were given.
+    fn uses_the_code(&self, after: u64) {
+        let at = self.invited + after;
+        let mut table = Table::read(&self.config.read(File::Table)).unwrap_or_default();
+        for invitation in &mut table.invitations {
+            invitation.code = true;
+        }
+        self.config.write(File::Table, &table.written());
+        self.with(|house| house.signed_in = Some(at));
     }
 
     /// Somebody offers five wrong passwords.
@@ -137,6 +167,14 @@ impl Life {
         assert!(passed(&self.service, at).await, "{after}");
     }
 
+    /// Whether the account is switched on, so a session that is open goes on.
+    fn is_on(&self) -> bool {
+        self.with(|house| {
+            let policy = house.policy.as_ref();
+            policy.is_some_and(|policy| policy.get("IsDisabled") == Some(&json!(false)))
+        })
+    }
+
     /// Whether the right password opens the account.
     fn may_get_in(&self) -> bool {
         self.with(|house| {
@@ -166,11 +204,15 @@ fn answering(house: &House) -> Router {
         .route(
             "/Users/{id}",
             get(|State(house): State<House>| async move {
-                let policy = house.lock().ok().and_then(|house| house.policy.clone());
-                match policy {
-                    Some(policy) => (
+                let held = house.lock().ok().and_then(|house| {
+                    let last = house.signed_in.map(crate::media::iso);
+                    Some((house.policy.clone()?, last))
+                });
+                match held {
+                    Some((policy, last)) => (
                         StatusCode::OK,
-                        Json(json!({"Id": "known", "Name": "ana", "HasPassword": true, "Policy": policy})),
+                        Json(json!({"Id": "known", "Name": "ana", "HasPassword": true,
+                            "Policy": policy, "LastLoginDate": last})),
                     ),
                     None => (StatusCode::NOT_FOUND, Json(json!({}))),
                 }
@@ -205,15 +247,17 @@ fn answering(house: &House) -> Router {
 
 const LET_IN_AGAIN: [bool; 3] = [false, false, true];
 const KEPT_OUT: [bool; 3] = [false, false, false];
+const NEVER_LOCKED: [bool; 3] = [true, true, true];
 
 #[tokio::test]
 async fn a_member_is_let_in_again_each_time_for_as_long_as_they_live_here() {
     let life = Life::invited("life-member");
     life.rounds(MINUTE).await;
     assert!(life.may_get_in());
-    assert_eq!(life.locked_at(10 * MINUTE).await, LET_IN_AGAIN);
+    assert_eq!(life.locked_at(10 * MINUTE).await, NEVER_LOCKED);
 
     life.claims(HOUR);
+    life.rounds(HOUR + 5).await;
     assert_eq!(life.locked_at(2 * HOUR).await, LET_IN_AGAIN);
 
     life.rounds(2 * DAY).await;
@@ -230,8 +274,8 @@ async fn somebody_who_declined_never_gets_in_again() {
     let life = Life::invited("life-declined");
     assert!(life.may_get_in());
 
-    let (_, body, _) = asked(life.service.clone(), "POST", "/decline/token").await;
-    assert!(body.contains("You declined the invitation."), "{body}");
+    let (_, body, _) = asked(life.service.clone(), "POST", "/invitation/token/decline").await;
+    assert!(body.contains("You declined the invitation"), "{body}");
     assert!(!life.may_get_in());
 
     for after in [HOUR, 2 * DAY, 3 * DAY, 10 * DAY] {
@@ -260,6 +304,26 @@ async fn an_invitation_nobody_took_up_is_over_whenever_the_wrong_passwords_came(
             assert_eq!(life.locked_at(after).await, KEPT_OUT, "{case} {after}");
         }
         assert!(!life.config.read(File::Lapses).is_empty(), "{case}");
+    }
+}
+
+/// Somebody who watches on a television they signed in on with the code goes on watching:
+/// neither the end of the window nor anybody's wrong passwords switch the account off, and no
+/// password opens it.
+#[tokio::test]
+async fn somebody_who_used_their_code_goes_on_watching_and_the_code_opens_nothing() {
+    let life = Life::invited("life-code");
+    life.rounds(MINUTE).await;
+    life.uses_the_code(10 * MINUTE);
+    life.rounds(10 * MINUTE + 10).await;
+    assert!(!life.may_get_in());
+
+    for after in [HOUR, 2 * DAY + MINUTE, 3 * DAY, 40 * DAY] {
+        life.five_wrong(after);
+        life.rounds(after + 5).await;
+
+        assert!(!life.may_get_in(), "{after}");
+        assert!(life.is_on(), "{after}");
     }
 }
 

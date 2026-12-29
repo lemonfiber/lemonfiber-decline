@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::decline::File;
 use super::shape::{formatted, read, written};
 use super::Unreadable;
-use crate::jellyfin::normalised;
+use crate::media::normalised;
 
 /// The shape of [`Locks`] this build reads and writes.
 pub(crate) const FORMAT: u32 = 1;

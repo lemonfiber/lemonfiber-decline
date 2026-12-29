@@ -5,9 +5,11 @@
 //! claimed, writes its policy back disabled, and records the refusal, in that order:
 //! the account cannot be signed in to from the moment the server accepts the policy.
 
+use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Refusal, Refusals, Table, TokenHash};
 
-use crate::jellyfin::{By, Server};
+use crate::locking::Not;
+use crate::media::{By, Server};
 
 /// Where an invitation stands, in the terms the page answers in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,43 +31,53 @@ pub(crate) enum Standing {
     Refused,
 }
 
-/// Where the invitation `token` declines stands at `now`, from the core's table and
-/// the refusals recorded so far.
-pub(crate) fn standing(token: &str, now: u64, table: &Table, refusals: &Refusals) -> Standing {
-    match open(&TokenHash::of(token), now, table, refusals) {
+/// What is on record of the invitations.
+pub(crate) struct On<'a> {
+    /// The invitations the core offers.
+    pub(crate) table: &'a Table,
+    /// What was declined.
+    pub(crate) refusals: &'a Refusals,
+    /// Who chose a password, or began to.
+    pub(crate) claims: &'a Claims,
+}
+
+/// Where the invitation the secret `token` opens stands at `now`, from what is on record.
+pub(crate) fn standing(token: &str, now: u64, on: &On<'_>) -> Standing {
+    match open(&TokenHash::of(token), now, on) {
         Ok(invitation) => Standing::Open(invitation.name.clone()),
         Err(standing) => standing,
     }
 }
 
-/// The invitation `token` names where it is open at `now`, or where it stands instead.
-fn open<'a>(
-    token: &TokenHash,
-    now: u64,
-    table: &'a Table,
-    refusals: &Refusals,
-) -> Result<&'a Invitation, Standing> {
-    if refusals.of(token).is_some() {
-        return Err(Standing::AlreadyDeclined);
-    }
-    match table.find(token) {
-        Some(invitation) if invitation.open_at(now) => Ok(invitation),
-        _ => Err(Standing::NoLongerOpen),
+/// The invitation `token` opens where it is open at `now`, or where it stands instead.
+fn open<'a>(token: &TokenHash, now: u64, on: &On<'a>) -> Result<&'a Invitation, Standing> {
+    let Some(invitation) = on.table.find(token) else {
+        return Err(Standing::NoLongerOpen);
+    };
+    if on.claims.of(token).is_some() {
+        Err(Standing::Accepted)
+    } else if on.refusals.of(token).is_some() {
+        Err(Standing::AlreadyDeclined)
+    } else if invitation.open_at(now) {
+        Ok(invitation)
+    } else {
+        Err(Standing::NoLongerOpen)
     }
 }
 
-/// Decline the invitation `token` names at `now`, and the refusals as they then stand.
+/// Decline the invitation the secret `token` opens at `now`, and the refusals as they then
+/// stand.
 ///
 /// Refusals come back unchanged unless this declined it.
 pub(crate) async fn decline(
     token: &str,
     now: u64,
-    table: &Table,
-    refusals: Refusals,
+    on: &On<'_>,
     server: &impl Server,
 ) -> (Standing, Refusals) {
     let hash = TokenHash::of(token);
-    let invitation = match open(&hash, now, table, &refusals) {
+    let refusals = on.refusals.clone();
+    let invitation = match open(&hash, now, on) {
         Ok(invitation) => invitation,
         Err(standing) => return (standing, refusals),
     };
@@ -86,6 +98,7 @@ pub(crate) async fn decline(
         .await
     {
         Ok(false) => {}
+        Err(Not::Given) if !server.logs_by_account() => {}
         Ok(true) => return (Standing::Accepted, refusals),
         Err(_) => return (Standing::Silent, refusals),
     }

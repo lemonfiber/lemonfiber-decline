@@ -3,10 +3,10 @@
 
 use serde_json::json;
 
-use super::super::carrying::PROVIDER;
 use super::super::{HELD_FOR, NOBODY, READ_AGAIN};
 use super::{answers, entry, stands, House, FELL, OWN};
 use crate::formats::lock::{Locks, Standing};
+use crate::policy::PROVIDER;
 
 const AGAIN: u64 = FELL + 60;
 

@@ -5,13 +5,13 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::super::carrying::PROVIDER;
 use super::super::{
     passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY, READ_AGAIN,
 };
 use super::{FELL, OWN};
 use crate::formats::lock::{Locks, Standing, Untold};
-use crate::jellyfin::{Account, By};
+use crate::media::{Account, By};
+use crate::policy::PROVIDER;
 
 /// The accounts a call is refused for.
 type Refused = Mutex<BTreeSet<&'static str>>;
@@ -109,6 +109,7 @@ fn read(id: &str, policy: Value) -> Account {
             .get(PROVIDER)
             .and_then(Value::as_str)
             .map_or(By::Own, By::named),
+        signed_in: None,
         seen: true,
         administrator: false,
         disabled: policy.get("IsDisabled") == Some(&json!(true)),
