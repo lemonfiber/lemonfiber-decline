@@ -6,7 +6,9 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 
 use super::super::carrying::PROVIDER;
-use super::super::{passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
+use super::super::{
+    passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY, READ_AGAIN,
+};
 use super::{FELL, OWN};
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::jellyfin::{Account, By};
@@ -27,10 +29,16 @@ struct Street {
     unread: Refused,
     unwritten: Refused,
     unlisted: Option<Not>,
+    /// What asking for the locks comes to, where it fails.
+    unlogged: Option<Not>,
+    /// How many writes of the record succeed before one fails, where one does.
+    fails_after: Mutex<Option<usize>>,
     /// Whether the list of accounts names each without the server's identifier for it.
     nameless: bool,
     /// What every read and write comes to, whichever account it is for.
     down: Mutex<Option<Not>>,
+    /// What the next write of an account comes to, where it fails: that one alone.
+    cut: Mutex<Option<Not>>,
 }
 
 impl Street {
@@ -110,7 +118,7 @@ fn read(id: &str, policy: Value) -> Account {
 
 impl Locking for Street {
     async fn locked_since(&self, _since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
-        Ok(self.entries.clone())
+        self.unlogged.map_or_else(|| Ok(self.entries.clone()), Err)
     }
 
     async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
@@ -145,6 +153,9 @@ impl Locking for Street {
         if let Some(not) = self.down() {
             return Err(not);
         }
+        if let Some(not) = self.cut.lock().ok().and_then(|mut cut| cut.take()) {
+            return Err(not);
+        }
         if refuses(&self.unwritten, id) {
             return Err(Not::Given);
         }
@@ -157,7 +168,12 @@ impl Locking for Street {
 
 impl Keeping for Street {
     async fn keep(&self, _locks: &Locks) -> bool {
-        true
+        let Ok(mut left) = self.fails_after.lock() else {
+            return false;
+        };
+        let fails = *left == Some(0);
+        *left = left.and_then(|left| left.checked_sub(1));
+        !fails
     }
 }
 
@@ -360,4 +376,120 @@ async fn an_account_no_password_opens_that_the_server_names_without_its_id_is_pa
 
     assert_eq!(ended, Ok(()));
     assert!(locks.kept.is_empty() && locks.reconciled);
+}
+
+/// `ana` is locked, and `ben` was let in again by somebody before the first look.
+fn one_locked_and_one_opened() -> Street {
+    let street = Street::locked(&["ana", "ben"]);
+    if let Ok(mut policies) = street.policies.lock() {
+        policies.insert("ben".to_owned(), json!({ "AuthenticationProviderId": OWN }));
+    }
+    street
+}
+
+/// How many times the record is written until `ana` is held and `ben` looked at.
+const WRITES: usize = 6;
+
+#[tokio::test]
+async fn whichever_write_of_the_record_fails_the_next_look_finishes_what_was_begun() {
+    for fails_after in 0..=WRITES {
+        let street = one_locked_and_one_opened();
+        if let Ok(mut left) = street.fails_after.lock() {
+            *left = Some(fails_after);
+        }
+
+        let (locks, ended) = street.pass(FELL + 5, Locks::default()).await;
+        assert_eq!(ended.is_err(), fails_after < WRITES, "{fails_after}");
+        assert!(matches!(ended, Ok(()) | Err(Short::Unkept)));
+        if let Ok(mut left) = street.fails_after.lock() {
+            assert_eq!(left.take(), (fails_after == WRITES).then_some(0));
+        }
+
+        let (locks, ended) = street.pass(FELL + 15, locks).await;
+        assert_eq!(ended, Ok(()), "{fails_after}");
+        assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+        assert_eq!(street.provider("ana"), json!(NOBODY));
+        assert_eq!(stands(&locks, "ben"), None);
+
+        let later = FELL + 3 * READ_AGAIN;
+        let (locks, ended) = street.pass(later, locks).await;
+        assert_eq!(ended, Ok(()), "{fails_after}");
+        assert_eq!(stands(&locks, "ana"), Some(Standing::Lifted));
+        assert_eq!(locks.seen.at, later - READ_AGAIN);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_will_not_say_which_accounts_it_locked_is_told_apart() {
+    for (not, short) in [
+        (Not::Answered, Short::Silent),
+        (Not::Keyed, Short::Keyless),
+        (Not::Given, Short::Refused),
+    ] {
+        let street = Street {
+            unlogged: Some(not),
+            ..Street::locked(&["ana"])
+        };
+
+        let (locks, ended) = street.pass(FELL + 5, Locks::default()).await;
+
+        assert_eq!((locks.kept.len(), ended), (0, Err(short)));
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_falls_silent_as_it_is_written_to_is_asked_nothing_more_until_the_next_look()
+{
+    for (not, short) in [(Not::Answered, Short::Silent), (Not::Keyed, Short::Keyless)] {
+        let street = Street::locked(&["ana", "ben"]);
+        if let Ok(mut cut) = street.cut.lock() {
+            *cut = Some(not);
+        }
+
+        let (locks, ended) = street.pass(FELL + 5, Locks::default()).await;
+
+        assert_eq!(ended, Err(short));
+        assert!(matches!(stands(&locks, "ana"), Some(Standing::Taking(_))));
+        assert_eq!(refused_since(&locks, "ana"), None);
+        assert_eq!(stands(&locks, "ben"), None);
+
+        let (locks, ended) = street.pass(FELL + 15, locks).await;
+
+        assert_eq!(ended, Ok(()));
+        for name in ["ana", "ben"] {
+            assert!(matches!(stands(&locks, name), Some(Standing::Held(_))));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_account_a_recorded_hold_closed_is_not_recorded_a_second_time() {
+    let street = Street::locked(&["ana"]);
+    let (mut locks, _) = street.pass(FELL + 5, Locks::default()).await;
+    locks.reconciled = false;
+
+    let (locks, ended) = street.pass(FELL + 15, locks).await;
+
+    assert_eq!(
+        (ended, locks.reconciled, locks.kept.len()),
+        (Ok(()), true, 1)
+    );
+    assert!(matches!(stands(&locks, "ana"), Some(Standing::Held(_))));
+}
+
+#[tokio::test]
+async fn an_account_removed_while_it_was_held_keeps_nobody_else_out() {
+    let street = Street::locked(&["ana", "ben"]);
+    let (locks, _) = street.pass(FELL + 5, Locks::default()).await;
+    if let Ok(mut policies) = street.policies.lock() {
+        policies.remove("ana");
+    }
+
+    let (locks, ended) = street.pass(FELL + HELD_FOR, locks).await;
+
+    assert_eq!(ended, Ok(()));
+    assert_eq!(stands(&locks, "ana"), Some(Standing::Gone));
+    assert_eq!(stands(&locks, "ben"), Some(Standing::Lifted));
+    assert_eq!(street.provider("ana"), Value::Null);
+    assert_eq!(street.provider("ben"), json!(OWN));
 }

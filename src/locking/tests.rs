@@ -610,4 +610,8 @@ fn a_policy_that_holds_no_fields_is_left_as_it_is() {
 
         assert_eq!(written, policy);
     }
+    assert_eq!(
+        carrying::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
+        json!({"Kept": 3, PROVIDER: NOBODY})
+    );
 }
