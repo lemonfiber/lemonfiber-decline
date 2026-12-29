@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:5c58961e61b2e6ef865c1418de38cae0884cb2f8bd17c437659d0bc37927f509",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:9e53b687270629426d228d0a628dbef2481f5be4fe5d4285483674cac7024ad7",
   "note": "The path the service serves the decline page under, with {token} where the token goes.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/page", "accept": "application/json"},
   "response": {
