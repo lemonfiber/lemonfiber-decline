@@ -71,6 +71,11 @@ lemonfiber writes the compose entry and its networks from `plugin.toml`.
 The design is written up in the specification:
 [`30-repos/lemonfiber-decline.md`](https://github.com/lemonfiber/spec/blob/main/30-repos/lemonfiber-decline.md).
 
+## Known limits
+
+After the clock is set back, the service reads the media server's whole log from that
+moment on at every look, until the clock has caught up.
+
 ## Building and testing
 
 You need Rust (the version in [`rust-toolchain.toml`](rust-toolchain.toml)) and
