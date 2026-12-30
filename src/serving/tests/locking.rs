@@ -8,10 +8,9 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use super::super::looking::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
-use super::super::passed;
-use super::{asked, now, served, service, Config, NOWHERE};
+use super::{asked, now, passed, served, service, Config, NOWHERE};
 use crate::formats::decline::{
-    Claimed, File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
+    File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
 };
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::limit::Limit;
@@ -31,7 +30,7 @@ fn house(config: &Config, fell: u64) -> (String, Policy) {
         "LoginAttemptsBeforeLockout": 5,
         "AuthenticationProviderId": OWN,
     })));
-    let date = crate::jellyfin::iso(fell);
+    let date = crate::media::iso(fell);
     let app = Router::new()
         .route(
             "/Users/{id}",
@@ -198,7 +197,7 @@ async fn a_record_of_locks_that_cannot_be_read_is_set_aside_and_never_taken_for_
 async fn with_no_key_nothing_is_asked_and_a_silent_server_is_told_apart() {
     let config = Config::new("locked-silent");
     let service = service(&config, NOWHERE, Limit::standard());
-    assert_eq!(looked(&service, now()).await, Ok(()));
+    assert_eq!(looked(&service, now()).await, Err(Short::Unhanded));
 
     config.write(File::Key, "the-key\n");
     config.write(File::Pins, &format!("{}\n", "ab".repeat(32)));
@@ -263,7 +262,7 @@ async fn what_a_look_met_and_could_not_read_is_kept_and_met_once() {
     let config = Config::new("locked-blurred");
     config.write(File::Key, "the-key\n");
     let at = now();
-    let date = crate::jellyfin::iso(at);
+    let date = crate::media::iso(at);
     let app = Router::new().route(
         "/System/ActivityLog/Entries",
         get(move || async move {
@@ -325,18 +324,21 @@ fn each_way_a_look_ends_is_said_in_its_own_words() {
     assert!(said(Some(Short::Refused)).contains("will not say"));
     assert!(said(Some(Short::Keyless)).contains("refuses the key"));
     assert!(said(Some(Short::Unkept)).contains("cannot be written"));
+    assert!(said(Some(Short::Unhanded)).contains("no key or no certificate"));
 }
 
 /// The table naming the account `known`, its window closing at `lapses`.
 fn invited(config: &Config, lapses: u64) {
     let table = Table::of(
-        Claimed::HasPassword,
+        LEAST,
         vec![Invitation {
             token: TokenHash::of("token"),
             account: "known".to_owned(),
             name: "Ana".to_owned(),
             issued: lapses - 48 * 60 * 60,
             lapses,
+            sealed: None,
+            code: false,
         }],
     );
     config.write(File::Table, &table.written());
@@ -379,9 +381,9 @@ async fn an_invitation_declined_during_a_hold_is_declined_and_stays_so() {
     assert_eq!(looked(&service, at + 5).await, Ok(()));
     assert!(!off(&policy));
 
-    let (_, body, _) = asked(service.clone(), "POST", "/decline/token").await;
+    let (_, body, _) = asked(service.clone(), "POST", "/invitation/token/decline").await;
 
-    assert!(body.contains("You declined the invitation."), "{body}");
+    assert!(body.contains("You declined the invitation"), "{body}");
     assert!(off(&policy));
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::LeftOff));
@@ -467,8 +469,8 @@ fn each_account_and_entry_a_look_met_is_said_once() {
     let unrecorded = Standing::NotTold(Untold::Unrecorded);
     let met = none
         .clone()
-        .looked_at(1, Some(lock("ana", Standing::Seen, Some(5))))
-        .looked_at(2, Some(lock("ben", unrecorded, None)))
+        .looked_at((1, 1), Some(lock("ana", Standing::Seen, Some(5))))
+        .looked_at((2, 1), Some(lock("ben", unrecorded, None)))
         .blurred(Some(9), 5)
         .blurred(None, 5);
 

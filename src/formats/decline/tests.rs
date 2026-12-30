@@ -1,6 +1,6 @@
 use super::{
-    Claimed, File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table,
-    TokenHash, FORMAT,
+    File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
+    LEAST, TABLE_FORMAT,
 };
 
 fn invitation(token: &str, lapses: u64) -> Invitation {
@@ -10,6 +10,8 @@ fn invitation(token: &str, lapses: u64) -> Invitation {
         name: "Ana".to_owned(),
         issued: 1_000,
         lapses,
+        sealed: None,
+        code: false,
     }
 }
 
@@ -24,7 +26,7 @@ fn a_token_is_held_as_its_sha256_in_lowercase_hex() {
 #[test]
 fn the_table_finds_an_invitation_by_its_token_and_nothing_else() {
     let table = Table::of(
-        Claimed::HasPassword,
+        LEAST,
         vec![invitation("one", 2_000), invitation("two", 2_000)],
     );
 
@@ -45,28 +47,27 @@ fn an_invitation_is_open_until_it_lapses() {
 
 #[test]
 fn a_table_reads_back_as_it_was_written() {
-    let table = Table::of(Claimed::HasPassword, vec![invitation("one", 2_000)]);
+    let table = Table::of(LEAST, vec![invitation("one", 2_000)]);
 
     assert_eq!(Table::read(&table.written()), Ok(table));
 }
 
 #[test]
-fn a_table_naming_no_strategy_is_one_under_which_nothing_is_removed() {
-    let unsaid = format!("{{\"format\": {FORMAT}, \"invitations\": []}}");
+fn a_chosen_password_never_has_fewer_characters_than_the_service_itself_asks_for() {
+    let least = |asked| {
+        let written = Table::of(20, Vec::new()).written();
+        let written = written.replace("\"least\": 20", &format!("\"least\": {asked}"));
+        Table::read(&written).map(|table| table.least)
+    };
 
-    assert_eq!(
-        Table::read(&unsaid).map(|table| table.claimed),
-        Ok(Claimed::Unknown)
-    );
+    assert_eq!(least(4), Ok(LEAST));
+    assert_eq!(least(30), Ok(30));
+    assert_eq!(Table::default(), Table::of(0, Vec::new()));
 }
 
 #[test]
 fn the_written_table_holds_no_token() {
-    let written = Table::of(
-        Claimed::HasPassword,
-        vec![invitation("a-token-nobody-should-see", 2_000)],
-    )
-    .written();
+    let written = Table::of(LEAST, vec![invitation("a-token-nobody-should-see", 2_000)]).written();
 
     assert!(!written.contains("a-token-nobody-should-see"));
     assert!(written.ends_with('\n'));
@@ -74,7 +75,10 @@ fn the_written_table_holds_no_token() {
 
 #[test]
 fn a_table_in_another_format_is_refused_rather_than_read() {
-    let other = format!("{{\"format\": {}, \"invitations\": []}}", FORMAT + 1);
+    let other = format!(
+        "{{\"format\": {}, \"least\": 12, \"invitations\": []}}",
+        TABLE_FORMAT + 1
+    );
 
     let refused = Table::read(&other).err();
 
@@ -82,7 +86,7 @@ fn a_table_in_another_format_is_refused_rather_than_read() {
         refused.as_ref().map(|one| one.file),
         Some(File::Table.name())
     );
-    assert!(refused.is_some_and(|one| one.why.contains("format 2")));
+    assert!(refused.is_some_and(|one| one.why.contains("format 3")));
 }
 
 #[test]
@@ -182,29 +186,6 @@ fn lapse(token: &str, at: u64, outcome: Outcome) -> Lapse {
         at,
         outcome,
     }
-}
-
-#[test]
-fn a_strategy_this_build_does_not_know_is_read_as_unknown_rather_than_refused() {
-    let later = format!(
-        "{{\"format\": {FORMAT}, \"claimed\": \"asks-a-crystal-ball\", \"invitations\": []}}"
-    );
-
-    assert_eq!(
-        Table::read(&later).map(|table| table.claimed),
-        Ok(Claimed::Unknown)
-    );
-}
-
-#[test]
-fn the_strategy_a_table_names_reads_back_as_it_was_written() {
-    let table = Table {
-        claimed: Claimed::OwnWrites,
-        ..Table::of(Claimed::HasPassword, vec![invitation("one", 2_000)])
-    };
-
-    assert!(table.written().contains("\"own-writes\""));
-    assert_eq!(Table::read(&table.written()), Ok(table));
 }
 
 #[test]

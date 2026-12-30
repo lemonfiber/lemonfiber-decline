@@ -1,6 +1,6 @@
 [package]
 name = "lemonfiber-decline"
-version = "0.19.2"
+version = "0.20.0"
 edition = "2021"
 rust-version = "1.95"
 repository = "https://github.com/lemonfiber/lemonfiber-decline"
@@ -16,14 +16,16 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1"
 base64 = "0.23"
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+axum = { version = "0.8", default-features = false, features = ["form", "http1", "tokio", "json"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful", "service", "tokio"] }
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 # The contract it speaks and the kit that serves it, from the core at the commit the
 # train releases this build with (ADR-0033).
-lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9" }
-lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9" }
-lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9" }
-lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9" }
+lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293" }
+lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293" }
+lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293" }
+lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293" }
 ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
 serde = { version = "1", features = ["derive"] }
@@ -34,8 +36,9 @@ subtle = { version = "2.6", default-features = false }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
-lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9", features = ["test-support"] }
-lemonfiber-plugin = { git = "https://github.com/lemonfiber/lemonfiber", rev = "e1984960901177fa0cc53bf6b5e9bb4b9f10b3f9" }
+tokio = { version = "1", features = ["test-util"] }
+lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293", features = ["test-support"] }
+lemonfiber-plugin = { git = "https://github.com/lemonfiber/lemonfiber", rev = "f72605ee9635e13b9a8c7753cd4dac2e9514b293" }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 toml = "1"
 

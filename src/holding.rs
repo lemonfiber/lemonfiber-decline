@@ -1,23 +1,35 @@
 //! What the core hands the service over `invite.decline`, held in its configuration
-//! directory: the media server key it switches an invitation off with, the certificates
-//! the media server may present to it, and the table of invitations it may act on.
+//! directory: the media server it acts on, the key it acts with, the certificates that server
+//! may present to it, and the table of invitations it may act on. A password the core brings
+//! is chosen as one typed on the page is.
 //!
-//! Each is written whole, by renaming a written copy over it, so a refusal or a pass over
-//! lapsed invitations never reads half of one, and readable by the service's own user
-//! alone. What it declined and what it took back as each window closed are read back
-//! from the records it keeps beside them.
+//! Each is written whole, by renaming a written copy over it, so nothing ever reads half of
+//! one, and readable by the service's own user alone. What it declined, what it took back as
+//! each window closed, who chose a password, which one-time codes were used and which accounts
+//! the media server locked are read back from the records it keeps beside them, without asking
+//! the media server.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::formats::decline::{
-    Claimed as Telling, File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals,
-    Table, TokenHash,
-};
-use crate::formats::Pins;
 use async_trait::async_trait;
+use lemonfiber_pinned::Https;
 use lemonfiber_ports::service::{
-    Claimed, Declined, Declining, Failure, Invitations, KeyHeld, Lapsed, LeftBecause, TakenBack,
+    ActedOn, ClaimMade, ClaimedAt, Claiming, Claims as Made, CodeUsed, Declined, Declining,
+    Failure, HoldAside, Invitations, KeyHeld, Lapsed, LeftBecause, LockStanding, LockUntold,
+    LockedOut, LockedOuts, TakenBack, UnreadLock,
 };
+
+use crate::claiming::Chosen;
+use crate::formats::claim::{ChosenAt, Claim, Claims};
+use crate::formats::decline::{
+    File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+};
+use crate::formats::lock::{Lock, Locks, Standing, Untold};
+use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::waiting::Waiting;
+use crate::formats::{Pins, Unreadable};
+use crate::serving::{acted_on, claimed, Service};
 
 /// The name the service gives itself in a failure.
 const SERVICE: &str = "decline";
@@ -28,34 +40,50 @@ const HASH_DIGITS: usize = 64;
 /// Who may read what it holds: the service's own user alone.
 const OWNER_ONLY: u32 = 0o600;
 
-/// The key, the pins and the table, held in the configuration directory `config`, written
-/// one at a time.
-pub(crate) struct Holding {
-    config: PathBuf,
-    writing: tokio::sync::Mutex<()>,
-}
+/// The service as the core asks it.
+pub(crate) struct Holding(pub(crate) Arc<Service>);
 
 impl Holding {
-    /// What is held in `config`.
-    pub(crate) fn in_directory(config: &Path) -> Self {
-        Self {
-            config: config.to_path_buf(),
-            writing: tokio::sync::Mutex::new(()),
+    /// Where everything is held.
+    fn config(&self) -> &Path {
+        &self.0.settings.config
+    }
+
+    /// Write `text` to `file`, whole, where the caller holds the lock on what is recorded.
+    async fn written(&self, file: File, text: &str) -> Result<(), Failure> {
+        replaced(self.config(), file.name(), text)
+            .await
+            .map_err(|_| refused(&format!("{} could not be written", file.name())))
+    }
+
+    /// The key held taken away where `server` is another than the one acted on, or which that
+    /// is cannot be read: no key is ever sent to a server it is not for.
+    async fn moved_to(&self, server: &ActsOn) -> Result<(), Failure> {
+        let named = |base: Https| base.to_string();
+        let from = acted_on(&self.0.settings)
+            .await
+            .map(|(_, base)| named(base));
+        if from == Https::parse(&server.address).map(named) {
+            return Ok(());
+        }
+        match tokio::fs::remove_file(self.config().join(File::Key.name())).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(refused(
+                "the key held for the media server before could not be taken away",
+            )),
+            _ => Ok(()),
         }
     }
 
-    /// Write `text` to the file `name`, whole, one write at a time.
-    async fn written(&self, name: &str, text: &str) -> Result<(), Failure> {
-        let _writing = self.writing.lock().await;
-        replaced(&self.config, name, text)
-            .await
-            .map_err(|_| refused(&format!("{name} could not be written")))
-    }
-
-    /// What `file` holds, none where it is not there, or why it cannot be read.
-    async fn kept(&self, file: File) -> Result<Option<String>, Failure> {
-        kept_in(&self.config, file.name())
-            .await
+    /// The record `file` as `parse` reads it, an empty one where it is not there, or why it
+    /// cannot be read.
+    async fn kept<T: Default>(
+        &self,
+        file: File,
+        parse: fn(&str) -> Result<T, Unreadable>,
+    ) -> Result<T, Failure> {
+        let text = kept_in(self.config(), file.name()).await;
+        text.map_err(|_| unreadable(file))?
+            .map_or_else(|| Ok(T::default()), |text| parse(&text))
             .map_err(|_| unreadable(file))
     }
 }
@@ -76,62 +104,191 @@ pub(crate) async fn kept_in(config: &Path, name: &str) -> std::io::Result<Option
 
 #[async_trait]
 impl Declining for Holding {
-    async fn hold(&self, key: &str, pins: &[String]) -> Result<(), Failure> {
+    async fn hold(
+        &self,
+        key: &str,
+        pins: &[String],
+        server: Option<ActedOn>,
+    ) -> Result<(), Failure> {
         let key = Key::read(key).map_err(|unreadable| refused(&unreadable.to_string()))?;
         let pins = Pins::of(pins).map_err(|unreadable| refused(&unreadable.to_string()))?;
-        self.written(File::Pins.name(), &pins.written()).await?;
-        self.written(File::Key.name(), &key.written()).await
+        let server = server.map(acting_on).transpose()?;
+        let _recording = self.0.recording.lock().await;
+        if let Some(server) = server {
+            self.moved_to(&server).await?;
+            self.written(File::Server, &server.written()).await?;
+        }
+        self.written(File::Pins, &pins.written()).await?;
+        self.written(File::Key, &key.written()).await
     }
 
     async fn held(&self) -> Result<Option<KeyHeld>, Failure> {
-        let Some(key) = tokio::fs::read_to_string(self.config.join(File::Key.name()))
-            .await
-            .ok()
-            .and_then(|text| Key::read(&text).ok())
-        else {
+        let key = tokio::fs::read_to_string(self.config().join(File::Key.name())).await;
+        let Some(key) = key.ok().and_then(|text| Key::read(&text).ok()) else {
             return Ok(None);
         };
-        let pins = tokio::fs::read_to_string(self.config.join(File::Pins.name()))
-            .await
+        let pins = tokio::fs::read_to_string(self.config().join(File::Pins.name())).await;
+        let pins = pins.ok().and_then(|text| Pins::read(&text).ok());
+        let server = kept_in(self.config(), File::Server.name()).await;
+        let server = server
             .ok()
-            .and_then(|text| Pins::read(&text).ok())
-            .map(Vec::from)
-            .unwrap_or_default();
+            .flatten()
+            .and_then(|text| ActsOn::read(&text).ok());
         Ok(Some(KeyHeld {
             key: key.fingerprint(),
-            pins,
+            pins: pins.map(Vec::from).unwrap_or_default(),
+            server: server.map(|server| ActedOn {
+                native: server.native.native().to_owned(),
+                address: server.address,
+            }),
         }))
     }
 
     async fn apply_invitations(&self, invitations: &Invitations) -> Result<(), Failure> {
         let table = table(invitations)?;
-        self.written(File::Table.name(), &table.written()).await
+        let _recording = self.0.recording.lock().await;
+        self.written(File::Table, &table.written()).await
     }
 
     async fn refusals(&self) -> Result<Vec<Declined>, Failure> {
-        let refusals = self
-            .kept(File::Refusals)
-            .await?
-            .map(|text| Refusals::read(&text))
-            .transpose()
-            .map_err(|_| unreadable(File::Refusals))?
-            .unwrap_or_default();
+        let refusals = self.kept(File::Refusals, Refusals::read).await?;
         Ok(refusals.refusals.iter().map(declined).collect())
     }
 
     async fn lapses(&self) -> Result<Vec<Lapsed>, Failure> {
-        let lapses = self
-            .kept(File::Lapses)
-            .await?
-            .map(|text| Lapses::read(&text))
-            .transpose()
-            .map_err(|_| unreadable(File::Lapses))?
-            .unwrap_or_default();
+        let lapses = self.kept(File::Lapses, Lapses::read).await?;
         Ok(lapses.lapses.iter().map(lapsed).collect())
+    }
+
+    async fn claim(&self, secret: &str, password: &str) -> Result<Claiming, Failure> {
+        Ok(
+            match claimed(
+                self.0.clone(),
+                ChosenAt::Contract,
+                (secret.to_owned(), password.to_owned()),
+            )
+            .await
+            {
+                Chosen::Claimed => Claiming::Claimed,
+                Chosen::Used => Claiming::Used,
+                Chosen::NotOpen => Claiming::NotOpen,
+                Chosen::TooShort(least) => Claiming::TooShort { least },
+                Chosen::Unchanged => Claiming::Unchanged,
+            },
+        )
+    }
+
+    async fn claims(&self) -> Result<Made, Failure> {
+        let claims = self.kept(File::Claims, Claims::read).await?;
+        let waiting = self.kept(File::Waiting, Waiting::read).await?;
+        Ok(Made {
+            claims: claims.claims.iter().map(made).collect(),
+            codes: waiting
+                .used
+                .into_iter()
+                .map(|used| CodeUsed {
+                    account: used.account,
+                    at: used.at,
+                })
+                .collect(),
+        })
+    }
+
+    async fn locks(&self) -> Result<LockedOuts, Failure> {
+        match acted_on(&self.0.settings).await {
+            None => return Err(unreadable(File::Server)),
+            Some((Dialect::Emby, _)) => {
+                return Err(Failure::Unsupported {
+                    service: SERVICE.to_owned(),
+                    detail: "the media server lifts its own locks".to_owned(),
+                })
+            }
+            Some((Dialect::Jellyfin, _)) => {}
+        }
+        let locks = self.kept(File::Locks, Locks::read).await?;
+        Ok(LockedOuts {
+            locks: locks.kept.iter().filter_map(locked_out).collect(),
+            unlooked_since: locks.unlooked_since,
+            unread: locks
+                .blurred
+                .iter()
+                .map(|one| UnreadLock {
+                    number: one.number,
+                    met: one.met,
+                })
+                .collect(),
+        })
     }
 
     async fn page(&self) -> Result<String, Failure> {
         Ok(crate::serving::PAGE.to_owned())
+    }
+}
+
+/// The media server `named` by the core, where this build speaks its API and it is reached
+/// over TLS.
+fn acting_on(named: ActedOn) -> Result<ActsOn, Failure> {
+    let native = Dialect::named(&named.native).ok_or_else(|| {
+        refused("the media server handed over answers in an API this service does not speak")
+    })?;
+    Https::parse(&named.address)
+        .ok_or_else(|| refused("the media server is reached at an HTTPS address alone"))?;
+    Ok(ActsOn::at(native, named.address))
+}
+
+/// `claim` as the contract carries it.
+fn made(claim: &Claim) -> ClaimMade {
+    ClaimMade {
+        token: claim.token.as_str().to_owned(),
+        account: claim.account.clone(),
+        name: claim.name.clone(),
+        at: claim.at,
+        by: match claim.by {
+            ChosenAt::Page => ClaimedAt::Page,
+            ChosenAt::Contract => ClaimedAt::Contract,
+        },
+        finished: claim.finished,
+    }
+}
+
+/// `lock` as the contract carries it, or nothing where the media server holds no such account
+/// any more.
+fn locked_out(lock: &Lock) -> Option<LockedOut> {
+    let (standing, aside) = match &lock.standing {
+        Standing::Seen => (LockStanding::Held, None),
+        Standing::Taking(aside) | Standing::Held(aside) => (
+            LockStanding::Held,
+            Some(HoldAside {
+                provider: aside.provider.clone(),
+                allowed: aside.allowed,
+            }),
+        ),
+        Standing::Lifted => (LockStanding::Lifted, None),
+        Standing::LeftOff => (LockStanding::LeftOff, None),
+        Standing::NotTold(why) => (LockStanding::NotTold { why: untold(*why) }, None),
+        Standing::Gone | Standing::Away(_) => return None,
+    };
+    Some(LockedOut {
+        account: lock.account.clone(),
+        name: lock.name.clone(),
+        administrator: lock.administrator,
+        at: lock.at,
+        until: lock.until,
+        standing,
+        aside,
+        refused_since: lock.refused_since,
+    })
+}
+
+/// Why it could not be told who switched an account off, as the contract says it.
+const fn untold(why: Untold) -> LockUntold {
+    match why {
+        Untold::Late => LockUntold::Late,
+        Untold::Ahead => LockUntold::Ahead,
+        Untold::Uncounted => LockUntold::Uncounted,
+        Untold::Unread => LockUntold::Unread,
+        Untold::Refused => LockUntold::Refused,
+        Untold::Unrecorded => LockUntold::Unrecorded,
     }
 }
 
@@ -265,22 +422,15 @@ fn table(invitations: &Invitations) -> Result<Table, Failure> {
                 name: one.name.clone(),
                 issued: one.issued,
                 lapses: one.lapses,
+                sealed: one.sealed.clone(),
+                code: one.code,
             })
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| {
             refused("an invitation's token is not a SHA-256 in lower-case hexadecimal")
         })?;
-    Ok(Table::of(telling(invitations.claimed), rows))
-}
-
-/// How the table tells a claimed account, as the core says the media server does.
-const fn telling(claimed: Claimed) -> Telling {
-    match claimed {
-        Claimed::HasPassword => Telling::HasPassword,
-        Claimed::OwnWrites => Telling::OwnWrites,
-        Claimed::Unknown => Telling::Unknown,
-    }
+    Ok(Table::of(invitations.least.unwrap_or(LEAST), rows))
 }
 
 /// Whether `token` is a SHA-256 in lower-case hexadecimal.

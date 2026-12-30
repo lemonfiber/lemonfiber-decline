@@ -2,15 +2,16 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::carrying::{self, PROVIDER};
 use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
-use crate::formats::lock::{Locks, Standing, Untold};
-use crate::jellyfin::{Account, By, Silent};
+use crate::formats::lock::{Lock, Locks, Standing, Untold};
+use crate::formats::waiting::Waiting;
+use crate::media::{Account, By, Silent};
+use crate::policy::{self, PROVIDER};
 
 mod again;
 mod many;
 
-const FELL: u64 = 10_000;
+const FELL: u64 = 1_790_000_000;
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 
 /// A media server holding one account whose policy it takes as written, and a record of
@@ -127,6 +128,7 @@ impl Locking for House {
                 .get(PROVIDER)
                 .and_then(Value::as_str)
                 .map_or(By::Own, By::named),
+            last_in: None,
             seen: true,
             administrator: self.administrator,
             disabled: policy.get("IsDisabled") == Some(&json!(true)),
@@ -165,6 +167,7 @@ impl Keeping for House {
                 Standing::Lifted => "lifted",
                 Standing::LeftOff => "left off",
                 Standing::Gone => "gone",
+                Standing::Away(_) => "away",
                 Standing::NotTold(_) => "not told",
             });
         self.note(&format!("kept {how}"));
@@ -518,16 +521,37 @@ async fn a_silent_server_leaves_every_lock_for_the_next_pass() {
 }
 
 #[tokio::test]
-async fn an_account_removed_while_it_was_held_is_said_to_be_gone() {
+async fn a_held_account_the_server_does_not_know_is_carried_on_once_one_knows_it_again() {
+    let house = House::locked();
+    let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+    let known = house.account.lock().ok().and_then(|mut one| one.take());
+
+    let (locks, _) = house.pass(FELL + HELD_FOR, locks).await;
+    assert!(matches!(stands(&locks).as_slice(), [Standing::Away(_)]));
+    let (locks, _) = house.pass(FELL + HELD_FOR + 10, locks).await;
+    assert!(matches!(stands(&locks).as_slice(), [Standing::Away(_)]));
+
+    if let Ok(mut account) = house.account.lock() {
+        *account = known;
+    }
+    let (locks, _) = house.pass(FELL + HELD_FOR + 20, locks).await;
+    assert_eq!(stands(&locks), [Standing::Lifted]);
+}
+
+/// Thirty days on, an account no server knew since is not asked for any more.
+#[tokio::test]
+async fn a_held_account_nobody_knows_is_forgotten_after_thirty_days() {
     let house = House::locked();
     let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
     if let Ok(mut account) = house.account.lock() {
         *account = None;
     }
-
     let (locks, _) = house.pass(FELL + HELD_FOR, locks).await;
+    assert!(matches!(stands(&locks).as_slice(), [Standing::Away(_)]));
 
-    assert_eq!(stands(&locks), [Standing::Gone]);
+    let (locks, _) = house.pass(FELL + 31 * 24 * 60 * 60, locks).await;
+
+    assert!(stands(&locks).is_empty());
 }
 
 #[tokio::test]
@@ -562,7 +586,11 @@ async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
     }
 }
 
-impl crate::jellyfin::Server for House {
+impl crate::media::Server for House {
+    fn logs_by_account(&self) -> bool {
+        true
+    }
+
     async fn account(&self, id: &str) -> Result<Option<Account>, Silent> {
         Ok(self.account_of(id).await?)
     }
@@ -582,14 +610,16 @@ impl crate::jellyfin::Server for House {
 
 #[tokio::test]
 async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
-    use crate::jellyfin::Server as _;
+    use crate::media::Server as _;
     for (provider, by) in [(OWN, By::Own), ("Ldap", By::Another)] {
         let house = House::locked().but(PROVIDER, json!(provider));
         let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
         let none = Locks::default();
+        let waiting = Waiting::default();
         let beneath = |locks| Beneath {
             server: &house,
             locks,
+            waiting: &waiting,
         };
 
         let known = beneath(&locks).account("8C7A").await;
@@ -606,12 +636,34 @@ async fn beneath_a_hold_an_account_signs_in_as_it_did_before() {
 #[test]
 fn a_policy_that_holds_no_fields_is_left_as_it_is() {
     for policy in [json!(null), json!("none"), json!([1])] {
-        let written = carrying::with(policy.clone(), [(PROVIDER, json!(NOBODY))]);
+        let written = policy::with(policy.clone(), [(PROVIDER, json!(NOBODY))]);
 
         assert_eq!(written, policy);
     }
     assert_eq!(
-        carrying::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
+        policy::with(json!({"Kept": 3}), [(PROVIDER, json!(NOBODY))]),
         json!({"Kept": 3, PROVIDER: NOBODY})
     );
+}
+
+#[tokio::test]
+async fn a_lock_seen_on_an_account_that_was_removed_before_it_was_read_is_gone() {
+    let house = House::locked();
+    if let Ok(mut account) = house.account.lock() {
+        *account = None;
+    }
+    let seen = Lock {
+        account: "8c7a".to_owned(),
+        name: None,
+        administrator: false,
+        at: FELL,
+        until: FELL + HELD_FOR,
+        standing: Standing::Seen,
+        refused_since: None,
+    };
+
+    let locks = Locks::default().looked_at((1, FELL), Some(seen));
+    let (locks, _) = house.pass(FELL + 5, locks).await;
+
+    assert_eq!(stands(&locks), [Standing::Gone]);
 }

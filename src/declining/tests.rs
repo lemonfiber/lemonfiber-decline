@@ -1,16 +1,20 @@
 use std::sync::Mutex;
 
-use crate::formats::decline::{Claimed, Invitation, Refusal, Refusals, Table, TokenHash};
+use crate::formats::decline::{
+    Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+};
 use serde_json::{json, Value};
 
-use super::{decline, standing, Standing};
-use crate::jellyfin::{Account, By, Server, Silent};
+use super::{declinable, standing, switched_off, On, Standing};
+use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::locking::Not;
+use crate::media::{Account, By, Server, Silent};
 
 /// A media server answering as told, and remembering what it was asked to disable.
 struct Fake {
     account: Result<Option<Account>, Silent>,
     claimed: Result<bool, Not>,
+    logs: bool,
     disabling: Result<(), Silent>,
     disabled: Mutex<Vec<String>>,
 }
@@ -22,12 +26,14 @@ impl Fake {
                 id: Some("8c7a".to_owned()),
                 name: Some("ana".to_owned()),
                 signed_in_by: By::Own,
+                last_in: None,
                 seen: false,
                 administrator,
                 disabled,
                 policy: json!({"IsDisabled": disabled}),
             })),
             claimed: Ok(false),
+            logs: true,
             disabling: Ok(()),
             disabled: Mutex::new(Vec::new()),
         }
@@ -50,6 +56,10 @@ impl Server for Fake {
         self.claimed
     }
 
+    fn logs_by_account(&self) -> bool {
+        self.logs
+    }
+
     async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
         if let Ok(mut disabled) = self.disabled.lock() {
             disabled.push(id.to_owned());
@@ -64,21 +74,127 @@ impl Server for Fake {
 
 fn table() -> Table {
     Table::of(
-        Claimed::HasPassword,
+        LEAST,
         vec![Invitation {
             token: TokenHash::of("token"),
             account: "8c7a".to_owned(),
             name: "Ana".to_owned(),
             issued: 1_000,
             lapses: 2_000,
+            sealed: None,
+            code: false,
         }],
     )
+}
+
+fn stands(token: &str, now: u64, refusals: &Refusals) -> Standing {
+    let on = On {
+        table: &table(),
+        refusals,
+        lapses: &Lapses::default(),
+        claims: &Claims::default(),
+    };
+    standing(&TokenHash::of(token), now, &on)
+}
+
+/// What declining comes to, and the refusals as they then stand.
+async fn declines(
+    token: &str,
+    now: u64,
+    refusals: &Refusals,
+    server: &Fake,
+) -> (Standing, Refusals) {
+    let on = On {
+        table: &table(),
+        refusals,
+        lapses: &Lapses::default(),
+        claims: &Claims::default(),
+    };
+    let token = TokenHash::of(token);
+    match declinable(&token, now, &on, server).await {
+        Err(standing) => (standing, refusals.clone()),
+        Ok((invitation, account)) => {
+            let id = invitation.account.clone();
+            if !switched_off(&id, account, server).await {
+                return (Standing::Silent, refusals.clone());
+            }
+            let refusal = Refusal {
+                token,
+                account: id,
+                at: now,
+            };
+            (Standing::Declined, refusals.clone().with(refusal))
+        }
+    }
+}
+
+/// An invitation that was taken back is over, whatever the clock says since.
+#[test]
+fn an_invitation_that_was_taken_back_is_not_open_again() {
+    let lapses = Lapses::default().with(Lapse {
+        token: TokenHash::of("token"),
+        account: "8c7a".to_owned(),
+        name: "Ana".to_owned(),
+        issued: 1_000,
+        at: 2_000,
+        outcome: Outcome::Left(Left::Claimed),
+    });
+    let on = On {
+        table: &table(),
+        refusals: &Refusals::default(),
+        lapses: &lapses,
+        claims: &Claims::default(),
+    };
+
+    let stands = standing(&TokenHash::of("token"), 1_500, &on);
+
+    assert_eq!(stands, Standing::NoLongerOpen);
+}
+
+#[tokio::test]
+async fn an_account_answered_for_under_another_id_is_not_declined() {
+    let mut server = Fake::holding(false, false);
+    if let Ok(Some(account)) = server.account.as_mut() {
+        account.id = Some("another".to_owned());
+    }
+
+    let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
+
+    assert_eq!(said, Standing::Silent);
+    assert!(server.disabled().is_empty());
+}
+
+/// An invitation a password was chosen with, or begun to be, is used, also once its window
+/// closed.
+#[test]
+fn an_invitation_somebody_chose_a_password_with_is_used() {
+    for (finished, now) in [(true, 1_500), (false, 1_500), (true, 3_000)] {
+        let claims = Claims::default().with(Claim {
+            token: TokenHash::of("token"),
+            account: "8c7a".to_owned(),
+            name: "Ana".to_owned(),
+            at: 1_400,
+            by: ChosenAt::Contract,
+            finished,
+        });
+        let on = On {
+            table: &table(),
+            refusals: &Refusals::default(),
+            lapses: &Lapses::default(),
+            claims: &claims,
+        };
+
+        assert_eq!(
+            standing(&TokenHash::of("token"), now, &on),
+            Standing::Accepted
+        );
+    }
 }
 
 #[test]
 fn an_open_invitation_names_the_account_it_was_made_for() {
     assert_eq!(
-        standing("token", 1_500, &table(), &Refusals::default()),
+        stands("token", 1_500, &Refusals::default()),
         Standing::Open("Ana".to_owned())
     );
 }
@@ -86,11 +202,11 @@ fn an_open_invitation_names_the_account_it_was_made_for() {
 #[test]
 fn an_unknown_or_lapsed_token_is_no_longer_open() {
     assert_eq!(
-        standing("other", 1_500, &table(), &Refusals::default()),
+        stands("other", 1_500, &Refusals::default()),
         Standing::NoLongerOpen
     );
     assert_eq!(
-        standing("token", 2_000, &table(), &Refusals::default()),
+        stands("token", 2_000, &Refusals::default()),
         Standing::NoLongerOpen
     );
 }
@@ -103,17 +219,14 @@ fn a_declined_invitation_says_so_even_after_it_lapses() {
         at: 1_500,
     });
 
-    assert_eq!(
-        standing("token", 3_000, &table(), &refusals),
-        Standing::AlreadyDeclined
-    );
+    assert_eq!(stands("token", 3_000, &refusals), Standing::AlreadyDeclined);
 }
 
 #[tokio::test]
 async fn declining_disables_the_account_and_records_the_refusal() {
     let server = Fake::holding(false, false);
 
-    let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Declined);
     assert_eq!(server.disabled(), vec!["8c7a".to_owned()]);
@@ -127,7 +240,7 @@ async fn declining_disables_the_account_and_records_the_refusal() {
 async fn an_account_already_disabled_is_recorded_without_writing_it_again() {
     let server = Fake::holding(false, true);
 
-    let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Declined);
     assert!(server.disabled().is_empty());
@@ -137,9 +250,9 @@ async fn an_account_already_disabled_is_recorded_without_writing_it_again() {
 #[tokio::test]
 async fn a_second_refusal_writes_nothing() {
     let server = Fake::holding(false, false);
-    let (_, once) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (_, once) = declines("token", 1_500, &Refusals::default(), &server).await;
 
-    let (said, twice) = decline("token", 1_600, &table(), once.clone(), &server).await;
+    let (said, twice) = declines("token", 1_600, &once.clone(), &server).await;
 
     assert_eq!(said, Standing::AlreadyDeclined);
     assert_eq!(twice, once);
@@ -150,7 +263,7 @@ async fn a_second_refusal_writes_nothing() {
 async fn an_administrators_account_is_refused_and_left_alone() {
     let server = Fake::holding(true, false);
 
-    let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Refused);
     assert!(server.disabled().is_empty());
@@ -164,7 +277,7 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
         ..Fake::holding(false, false)
     };
 
-    let (said, _) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Accepted);
     assert!(server.disabled().is_empty());
@@ -177,7 +290,7 @@ async fn an_account_another_provider_signs_in_is_accepted_and_left_alone() {
         account.signed_in_by = By::Another;
     }
 
-    let (said, refusals) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Accepted);
     assert!(server.disabled().is_empty());
@@ -191,7 +304,7 @@ async fn an_account_the_server_no_longer_holds_is_no_longer_open() {
         ..Fake::holding(false, false)
     };
 
-    let (said, _) = decline("token", 1_500, &table(), Refusals::default(), &server).await;
+    let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::NoLongerOpen);
 }
@@ -212,8 +325,7 @@ async fn a_silent_server_declines_nothing_at_any_step() {
             ..Fake::holding(false, false)
         },
     ] {
-        let (said, refusals) =
-            decline("token", 1_500, &table(), Refusals::default(), &server).await;
+        let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
         assert_eq!(said, Standing::Silent);
         assert!(refusals.refusals.is_empty());
@@ -224,12 +336,32 @@ async fn a_silent_server_declines_nothing_at_any_step() {
 async fn a_lapsed_or_unknown_token_asks_the_server_nothing() {
     let server = Fake::holding(false, false);
 
-    let (lapsed, _) = decline("token", 2_500, &table(), Refusals::default(), &server).await;
-    let (unknown, _) = decline("other", 1_500, &table(), Refusals::default(), &server).await;
+    let (lapsed, _) = declines("token", 2_500, &Refusals::default(), &server).await;
+    let (unknown, _) = declines("other", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(
         (lapsed, unknown),
         (Standing::NoLongerOpen, Standing::NoLongerOpen)
     );
     assert!(server.disabled().is_empty());
+}
+
+/// Emby cannot say whose password moved, so whoever holds the link may decline all the same;
+/// one that does not answer still declines nothing.
+#[tokio::test]
+async fn a_server_that_never_says_whose_password_moved_stands_in_no_refusals_way() {
+    for (claimed, stands) in [
+        (Not::Given, Standing::Declined),
+        (Not::Answered, Standing::Silent),
+    ] {
+        let server = Fake {
+            claimed: Err(claimed),
+            logs: false,
+            ..Fake::holding(false, false)
+        };
+
+        let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
+
+        assert_eq!(said, stands);
+    }
 }

@@ -1,16 +1,31 @@
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::formats::decline::{
-    Claimed as Telling, File, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table,
-    TokenHash,
+    File, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
 use lemonfiber_ports::service::{
-    Claimed, Declinable, Declined, Declining, Failure, Invitations, KeyHeld, Lapsed, LeftBecause,
-    TakenBack,
+    ActedOn, Claimed, Declinable, Declined, Declining, Failure, Invitations, KeyHeld, Lapsed,
+    LeftBecause, LockStanding, LockUntold, TakenBack,
 };
 
 use super::Holding;
+use crate::limit::Limit;
+use crate::serving::Service;
+use crate::settings::Settings;
+use lemonfiber_pinned::Https;
+use serde_json::json;
+
+fn holding_in(config: &Path) -> Holding {
+    Holding(Service::new(
+        Settings {
+            config: config.to_owned(),
+            jellyfin: Https::parse("https://127.0.0.1:9")
+                .unwrap_or_else(|| unreachable!("an HTTPS address")),
+        },
+        Limit::standard(),
+    ))
+}
 
 struct Config(PathBuf);
 
@@ -23,7 +38,7 @@ impl Config {
     }
 
     fn holding(&self) -> Holding {
-        Holding::in_directory(&self.0)
+        holding_in(&self.0)
     }
 
     fn read(&self, file: File) -> String {
@@ -63,6 +78,8 @@ fn invitation(token: &str) -> Declinable {
         name: "Ana".to_owned(),
         issued: 1_000,
         lapses: 2_000,
+        sealed: None,
+        code: false,
     }
 }
 
@@ -72,7 +89,7 @@ async fn a_held_key_is_answered_by_its_sha256_and_never_itself() {
     let holding = config.holding();
 
     assert_eq!(holding.held().await.ok(), Some(None));
-    assert!(holding.hold(&a_key(), &pins()).await.is_ok());
+    assert!(holding.hold(&a_key(), &pins(), None).await.is_ok());
 
     let held = holding.held().await.ok().flatten();
     assert_eq!(
@@ -80,6 +97,7 @@ async fn a_held_key_is_answered_by_its_sha256_and_never_itself() {
         Some(KeyHeld {
             key: TokenHash::of(&a_key()).as_str().to_owned(),
             pins: pins(),
+            server: None,
         })
     );
     assert!(held.is_some_and(|held| held.key != a_key()));
@@ -95,10 +113,11 @@ async fn the_key_and_the_table_are_readable_by_the_service_alone() {
     let config = Config::new("modes");
     let holding = config.holding();
 
-    assert!(holding.hold(&a_key(), &pins()).await.is_ok());
+    assert!(holding.hold(&a_key(), &pins(), None).await.is_ok());
     assert!(holding
         .apply_invitations(&Invitations {
             claimed: Claimed::HasPassword,
+            least: None,
             invitations: vec![invitation("token")],
         })
         .await
@@ -119,7 +138,7 @@ async fn a_copy_left_behind_lends_the_key_neither_its_permissions_nor_its_text()
     let _ = std::fs::write(&left, "stale stale stale");
     let _ = std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o666));
 
-    assert!(config.holding().hold(&a_key(), &pins()).await.is_ok());
+    assert!(config.holding().hold(&a_key(), &pins(), None).await.is_ok());
 
     assert_eq!(config.mode(File::Key), 0o600);
     assert_eq!(config.read(File::Key), format!("{}\n", a_key()));
@@ -130,8 +149,8 @@ async fn a_new_key_takes_the_place_of_the_one_held() {
     let config = Config::new("replaced");
     let holding = config.holding();
 
-    assert!(holding.hold("first", &pins()).await.is_ok());
-    assert!(holding.hold(&a_key(), &pins()).await.is_ok());
+    assert!(holding.hold("first", &pins(), None).await.is_ok());
+    assert!(holding.hold(&a_key(), &pins(), None).await.is_ok());
 
     assert_eq!(
         Key::read(&config.read(File::Key))
@@ -148,7 +167,7 @@ async fn a_key_that_is_empty_or_more_than_one_word_is_refused_and_nothing_is_wri
 
     for key in ["", "  ", "two words"] {
         assert!(matches!(
-            holding.hold(key, &pins()).await,
+            holding.hold(key, &pins(), None).await,
             Err(Failure::Refused { .. })
         ));
     }
@@ -162,7 +181,7 @@ async fn a_pin_that_is_not_a_lower_case_sha256_is_refused_and_nothing_is_written
 
     for pin in ["AB".repeat(32), "ab".repeat(31), "not a pin".to_owned()] {
         assert!(matches!(
-            holding.hold(&a_key(), &[pin]).await,
+            holding.hold(&a_key(), &[pin], None).await,
             Err(Failure::Refused { .. })
         ));
     }
@@ -175,7 +194,7 @@ async fn a_key_held_with_no_pin_is_held_with_none() {
     let config = Config::new("no-pin");
     let holding = config.holding();
 
-    assert!(holding.hold(&a_key(), &[]).await.is_ok());
+    assert!(holding.hold(&a_key(), &[], None).await.is_ok());
 
     assert_eq!(
         holding.held().await.ok().flatten().map(|held| held.pins),
@@ -188,21 +207,22 @@ async fn the_invitations_applied_are_the_table_the_service_acts_on() {
     let config = Config::new("applied");
     let holding = config.holding();
 
-    for (claimed, telling) in [
-        (Claimed::HasPassword, Telling::HasPassword),
-        (Claimed::OwnWrites, Telling::OwnWrites),
-        (Claimed::Unknown, Telling::Unknown),
-    ] {
+    for (asked, least) in [(None, 12), (Some(4), 12), (Some(16), 16)] {
         assert!(holding
             .apply_invitations(&Invitations {
-                claimed,
-                invitations: vec![invitation("token")],
+                claimed: Claimed::HasPassword,
+                invitations: vec![Declinable {
+                    sealed: Some("sealed".to_owned()),
+                    code: true,
+                    ..invitation("token")
+                }],
+                least: asked,
             })
             .await
             .is_ok());
 
         let table = Table::read(&config.read(File::Table)).ok();
-        assert_eq!(table.as_ref().map(|table| table.claimed), Some(telling));
+        assert_eq!(table.as_ref().map(|table| table.least), Some(least));
         let found = table
             .as_ref()
             .and_then(|table| table.find(&TokenHash::of("token")));
@@ -211,6 +231,10 @@ async fn the_invitations_applied_are_the_table_the_service_acts_on() {
         assert_eq!(
             found.map(|one| (one.issued, one.lapses)),
             Some((1_000, 2_000))
+        );
+        assert_eq!(
+            found.map(|one| (one.sealed.as_deref(), one.code)),
+            Some((Some("sealed"), true))
         );
     }
 }
@@ -224,6 +248,7 @@ async fn invitations_applied_again_leave_none_of_the_earlier_ones() {
         assert!(holding
             .apply_invitations(&Invitations {
                 claimed: Claimed::HasPassword,
+                least: None,
                 invitations: vec![invitation(token)],
             })
             .await
@@ -245,6 +270,7 @@ async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() 
     assert!(holding
         .apply_invitations(&Invitations {
             claimed: Claimed::HasPassword,
+            least: None,
             invitations: vec![invitation("token")],
         })
         .await
@@ -264,6 +290,7 @@ async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() 
             holding
                 .apply_invitations(&Invitations {
                     claimed: Claimed::HasPassword,
+                    least: None,
                     invitations: vec![invitation("other"), one],
                 })
                 .await,
@@ -276,16 +303,17 @@ async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() 
 #[tokio::test]
 async fn what_cannot_be_written_is_refused() {
     let config = Config::new("unwritable");
-    let holding = Holding::in_directory(&config.0.join("missing"));
+    let holding = holding_in(&config.0.join("missing"));
 
     assert!(matches!(
-        holding.hold(&a_key(), &pins()).await,
+        holding.hold(&a_key(), &pins(), None).await,
         Err(Failure::Refused { .. })
     ));
     assert!(matches!(
         holding
             .apply_invitations(&Invitations {
                 claimed: Claimed::HasPassword,
+                least: None,
                 invitations: vec![invitation("token")],
             })
             .await,
@@ -450,7 +478,7 @@ async fn the_page_is_answered_at_the_path_the_service_serves_it_under() {
 
     assert_eq!(
         config.holding().page().await.ok().as_deref(),
-        Some("/decline/{token}")
+        Some("/invitation/{token}")
     );
 }
 
@@ -488,4 +516,124 @@ async fn a_directory_that_cannot_be_listed_may_hold_a_record_set_aside() {
     let config = Config::new("set-aside-unlisted");
 
     assert!(super::perhaps_set_aside(&config.0.join("not-there"), File::Refusals.name()).await);
+}
+
+/// The server handed over with a key is the one named with it, and stays where a later key
+/// names none.
+#[tokio::test]
+async fn the_media_server_handed_over_is_kept_and_answered() {
+    let config = Config::new("server");
+    let holding = config.holding();
+    let emby = ActedOn {
+        native: "emby".to_owned(),
+        address: "https://emby:8920".to_owned(),
+    };
+
+    let handed = holding.hold(&a_key(), &pins(), Some(emby.clone())).await;
+    assert!(handed.is_ok());
+    assert!(holding.hold("another", &pins(), None).await.is_ok());
+
+    let held = holding.held().await.ok().flatten();
+    assert_eq!(held.and_then(|held| held.server), Some(emby));
+}
+
+#[tokio::test]
+async fn a_media_server_this_service_cannot_act_on_is_refused_and_no_key_is_taken() {
+    let config = Config::new("server-refused");
+    for (native, address) in [
+        ("plex", "https://plex:32400"),
+        ("jellyfin", "http://jellyfin:8096"),
+    ] {
+        let server = ActedOn {
+            native: native.to_owned(),
+            address: address.to_owned(),
+        };
+
+        let handed = config.holding().hold(&a_key(), &pins(), Some(server)).await;
+
+        assert!(matches!(handed, Err(Failure::Refused { .. })), "{native}");
+        assert_eq!(config.read(File::Key), "");
+    }
+}
+
+/// Everything a hold set aside is answered while it stands, so it can be put back where this
+/// service does not come back.
+#[tokio::test]
+async fn every_lock_recorded_is_answered_with_how_it_stands() {
+    let config = Config::new("locks");
+    let aside = json!({"provider": "own", "allowed": 5});
+    let told = [
+        (json!("seen"), LockStanding::Held, false),
+        (json!({"taking": aside}), LockStanding::Held, true),
+        (json!({"held": aside}), LockStanding::Held, true),
+        (json!("lifted"), LockStanding::Lifted, false),
+        (json!("left-off"), LockStanding::LeftOff, false),
+    ];
+    let untold = [
+        ("late", LockUntold::Late),
+        ("ahead", LockUntold::Ahead),
+        ("uncounted", LockUntold::Uncounted),
+        ("unread", LockUntold::Unread),
+        ("refused", LockUntold::Refused),
+        ("unrecorded", LockUntold::Unrecorded),
+    ]
+    .map(|(name, why)| {
+        (
+            json!({"not-told": name}),
+            LockStanding::NotTold { why },
+            false,
+        )
+    });
+    let all: Vec<_> = told.into_iter().chain(untold).collect();
+    let mut kept: Vec<_> = all.iter().map(|(standing, ..)| standing.clone()).collect();
+    kept.push(json!("gone"));
+    let kept: Vec<_> = kept
+        .into_iter()
+        .map(|standing| {
+            json!({"account": "4f1c", "name": "ana", "administrator": true, "at": 10,
+                "until": 910, "standing": standing, "refused_since": 20})
+        })
+        .collect();
+    let text = json!({"format": 1, "seen": {"at": 1, "entries": []}, "unlooked_since": 30,
+        "kept": kept, "blurred": [{"number": 4, "met": 40}], "reconciled": true});
+    let _ = std::fs::write(config.0.join(File::Locks.name()), text.to_string());
+
+    let answer = config.holding().locks().await.unwrap_or_default();
+
+    assert_eq!(answer.unlooked_since, Some(30));
+    let unread = answer.unread.first().map(|one| (one.number, one.met));
+    assert_eq!(unread, Some((Some(4), 40)));
+    let stands: Vec<_> = answer
+        .locks
+        .iter()
+        .map(|lock| (lock.standing, lock.aside.is_some()))
+        .collect();
+    let expected: Vec<_> = all
+        .iter()
+        .map(|(_, stands, aside)| (*stands, *aside))
+        .collect();
+    assert_eq!(stands, expected);
+    assert!(answer.locks.iter().all(|lock| {
+        (lock.at, lock.until, lock.refused_since) == (10, 910, Some(20)) && lock.administrator
+    }));
+}
+
+/// A claim and a used code are answered without the media server, and a record that cannot be
+/// read is refused rather than answered empty.
+#[tokio::test]
+async fn an_unreadable_record_of_claims_codes_or_locks_is_refused() {
+    for file in [File::Claims, File::Waiting, File::Locks] {
+        let config = Config::new(&format!("unread-{}", file.name()));
+        let _ = std::fs::write(config.0.join(file.name()), "not a record");
+        let holding = config.holding();
+
+        let refused = if file == File::Locks {
+            holding.locks().await.err()
+        } else {
+            holding.claims().await.err()
+        };
+
+        assert!(matches!(&refused, Some(Failure::Refused { detail, .. })
+            if detail.contains(file.name())));
+    }
 }

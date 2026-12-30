@@ -1,0 +1,10 @@
+{
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:4a3c35bd6db3511d7205755a2cfcc2a696c6348fd92d32d4661700697792612f",
+  "note": "Every account the media server locked, where none was locked while it was recorded.",
+  "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/locks", "accept": "application/json"},
+  "response": {
+    "status": 500,
+    "headers": {"content-type": "application/problem+json"},
+    "json": {"detail": "locks is not an operation this adapter knows", "type": "unsupported"}
+  }
+}

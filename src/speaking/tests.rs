@@ -10,6 +10,10 @@ use lemonfiber_decline::{about, UPSTREAM};
 use lemonfiber_ports::service::{Claimed, Declinable, Declining, Invitations, KeyHeld};
 
 use super::{kit, serve};
+use crate::limit::Limit;
+use crate::serving::Service;
+use crate::settings::Settings;
+use lemonfiber_pinned::Https;
 
 struct Config(PathBuf);
 
@@ -19,6 +23,17 @@ impl Config {
         let _ = std::fs::remove_dir_all(&path);
         let _ = std::fs::create_dir_all(&path);
         Self(path)
+    }
+
+    fn service(&self) -> Arc<Service> {
+        Service::new(
+            Settings {
+                config: self.0.clone(),
+                jellyfin: Https::parse("https://127.0.0.1:9")
+                    .unwrap_or_else(|| unreachable!("an HTTPS address")),
+            },
+            Limit::standard(),
+        )
     }
 
     fn read(&self, file: File) -> String {
@@ -45,7 +60,7 @@ async fn served(config: &Config) -> Option<SocketAddr> {
         .await
         .ok()?;
     let at = listener.local_addr().ok()?;
-    let kit = kit(plugin_key(), &config.0);
+    let kit = kit(plugin_key(), config.service());
     tokio::spawn(lemonfiber_adapter_kit::serving(
         kit,
         listener,
@@ -82,12 +97,13 @@ async fn the_core_holds_it_to_a_key_and_applies_the_invitations_over_the_contrac
     let Some(core) = core else { return };
 
     let pins = vec!["ef".repeat(32)];
-    assert!(core.hold(&media_key(), &pins).await.is_ok());
+    assert!(core.hold(&media_key(), &pins, None).await.is_ok());
     assert_eq!(
         core.held().await.ok().flatten(),
         Some(KeyHeld {
             key: TokenHash::of(&media_key()).as_str().to_owned(),
             pins,
+            server: None,
         })
     );
 
@@ -99,7 +115,10 @@ async fn the_core_holds_it_to_a_key_and_applies_the_invitations_over_the_contrac
             name: "Ana".to_owned(),
             issued: 1_000,
             lapses: 2_000,
+            sealed: None,
+            code: false,
         }],
+        least: None,
     };
     assert!(core.apply_invitations(&invitations).await.is_ok());
     let table = Table::read(&config.read(File::Table)).ok();
@@ -118,7 +137,7 @@ async fn a_caller_without_the_plugins_key_is_refused_and_changes_nothing() {
     let Some(stranger) = stranger else { return };
 
     assert!(stranger
-        .hold(&media_key(), &["ef".repeat(32)])
+        .hold(&media_key(), &["ef".repeat(32)], None)
         .await
         .is_err());
     assert!(stranger.held().await.is_err());
@@ -133,8 +152,11 @@ async fn with_no_key_written_nothing_answers_on_the_contract_port() {
     assert!(free.is_ok());
     let Ok(at) = free else { return };
 
-    let waited =
-        tokio::time::timeout(std::time::Duration::from_millis(200), serve(at, &config.0)).await;
+    let waited = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        serve(at, config.service()),
+    )
+    .await;
 
     assert!(waited.is_err());
     assert!(tokio::net::TcpStream::connect(at).await.is_err());
@@ -156,8 +178,8 @@ async fn with_its_key_written_it_answers_the_core_on_the_contract_port() {
     assert!(free.is_ok());
     let Ok(at) = free else { return };
 
-    let path = config.0.clone();
-    let running = tokio::spawn(async move { serve(at, &path).await });
+    let service = config.service();
+    let running = tokio::spawn(async move { serve(at, service).await });
     let core = asked(at, &plugin_key());
     let mut held = None;
     for _ in 0..250 {
@@ -183,5 +205,5 @@ async fn a_contract_port_already_taken_is_a_failure_to_serve() {
     let Ok(taken) = taken else { return };
     let Ok(at) = taken.local_addr() else { return };
 
-    assert!(serve(at, &config.0).await.is_err());
+    assert!(serve(at, config.service()).await.is_err());
 }

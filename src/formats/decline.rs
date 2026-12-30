@@ -1,6 +1,6 @@
 //! What the core and the decline service hand each other.
 //!
-//! Six files, in the service's configuration directory:
+//! Nine files, in the service's configuration directory:
 //!
 //! - [`File::Table`], the invitations it may act on, as the core applies them over
 //!   `invite.decline`. A token is held only as its hash.
@@ -12,6 +12,10 @@
 //!   and reports each as the invitation's standing.
 //! - [`File::Lapses`], what it took back when an invitation's window closed, which the
 //!   core reads over `invite.decline` and reports each as `expired`.
+//! - [`File::Claims`], who chose a password with their invitation, or began to.
+//! - [`File::Waiting`], the accounts whose invitation is open, with what was set aside of
+//!   each, and every one-time code somebody signed in with.
+//! - [`File::Server`], which media server it acts on, as the core hands it with the key.
 //! - [`File::Locks`], each account the media server locked for wrong passwords, and
 //!   whether it was let in again.
 //!
@@ -36,8 +40,14 @@ pub enum File {
     Refusals,
     /// What it took back when an invitation's window closed.
     Lapses,
+    /// Who chose a password with their invitation.
+    Claims,
     /// The accounts the media server locked for wrong passwords, and what came of each.
     Locks,
+    /// The accounts whose invitation is open, and the one-time codes used.
+    Waiting,
+    /// The media server it acts on.
+    Server,
 }
 
 impl File {
@@ -50,19 +60,28 @@ impl File {
             Self::Pins => super::pins::FILE,
             Self::Refusals => "refusals.json",
             Self::Lapses => "lapses.json",
+            Self::Claims => "claims.json",
             Self::Locks => "locks.json",
+            Self::Waiting => "waiting.json",
+            Self::Server => "server.json",
         }
     }
 }
 
-/// The shape of [`Table`], [`Refusals`] and [`Lapses`] this build reads and writes. A file in
-/// another shape is refused rather than read as far as it happens to agree.
+/// The shape of [`Refusals`] and [`Lapses`] this build reads and writes. A file in another
+/// shape is refused rather than read as far as it happens to agree.
 pub const FORMAT: u32 = 1;
+
+/// The shape of [`Table`] this build reads and writes.
+pub const TABLE_FORMAT: u32 = 2;
+
+/// The fewest characters a chosen password may have, whatever the core asks for.
+pub const LEAST: u32 = 12;
 
 /// One invitation the service may decline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invitation {
-    /// The hash of its decline token.
+    /// The hash of its secret.
     pub token: TokenHash,
     /// The media server's identifier for the account made for it.
     pub account: String,
@@ -73,6 +92,11 @@ pub struct Invitation {
     pub issued: u64,
     /// When it lapses, in seconds since the Unix epoch.
     pub lapses: u64,
+    /// The password the account holds until somebody chooses one, which only the invitation's
+    /// secret opens; none where the core made it none, and then nobody can choose one.
+    pub sealed: Option<String>,
+    /// Whether that password is a one-time code.
+    pub code: bool,
 }
 
 impl Invitation {
@@ -83,62 +107,36 @@ impl Invitation {
     }
 }
 
-/// How the running media server tells a claimed account from one nobody has set a
-/// password on: the line's `claimed` strategy.
-///
-/// The core writes it from what it knows of the line; the service reads it before it
-/// removes an account, because a line that reports every account as having a password
-/// would otherwise either block every removal or, read the other way, allow one on a
-/// field that says nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Claimed {
-    /// The server says whether an account has a password, and a password change after
-    /// the issue time is a claim as well.
-    HasPassword,
-    /// The server does not say, so a password change after the issue time is the only
-    /// claim there is.
-    OwnWrites,
-    /// A strategy this build does not know. Nothing is removed under it.
-    #[serde(other)]
-    Unknown,
-}
-
-impl Claimed {
-    /// What a table that names no strategy is read as.
-    const fn unsaid() -> Self {
-        Self::Unknown
-    }
-}
-
 /// The invitations the service may act on, as the core writes them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Table {
-    /// The shape this file is written in; [`FORMAT`] for this build.
-    pub format: u32,
-    /// How the running media server tells a claimed account from an unclaimed one.
-    ///
-    /// A table that does not say reads as [`Claimed::Unknown`], under which nothing is
-    /// removed: only a core that predates removal writes one without it.
-    #[serde(default = "Claimed::unsaid")]
-    pub claimed: Claimed,
+    /// The shape this file is written in; [`TABLE_FORMAT`] for this build.
+    format: u32,
+    /// The fewest characters a chosen password may have.
+    pub least: u32,
     /// Every invitation, open or lapsed.
     pub invitations: Vec<Invitation>,
 }
 
+impl Default for Table {
+    fn default() -> Self {
+        Self::of(LEAST, Vec::new())
+    }
+}
+
 impl Table {
-    /// A table holding `invitations`, on a line whose claimed accounts `claimed` tells
-    /// apart. Nothing chooses a strategy for the writer: removal rests on it.
+    /// A table holding `invitations`, whose chosen passwords have `least` characters or more,
+    /// and never fewer than [`LEAST`].
     #[must_use]
-    pub fn of(claimed: Claimed, invitations: Vec<Invitation>) -> Self {
+    pub fn of(least: u32, invitations: Vec<Invitation>) -> Self {
         Self {
-            format: FORMAT,
-            claimed,
+            format: TABLE_FORMAT,
+            least: least.max(LEAST),
             invitations,
         }
     }
 
-    /// The invitation `token` declines, if the table holds one.
+    /// The invitation the secret of `token` opens, if the table holds one.
     #[must_use]
     pub fn find(&self, token: &TokenHash) -> Option<&Invitation> {
         self.invitations.iter().find(|one| &one.token == token)
@@ -157,8 +155,8 @@ impl Table {
     /// [`Unreadable`] where the text is not a table, or a table in another format.
     pub fn read(text: &str) -> Result<Self, Unreadable> {
         let table: Self = read(File::Table, text)?;
-        formatted(File::Table, table.format)?;
-        Ok(table)
+        super::shape::formatted(File::Table.name(), table.format, TABLE_FORMAT)?;
+        Ok(Self::of(table.least, table.invitations))
     }
 }
 

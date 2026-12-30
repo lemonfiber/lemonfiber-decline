@@ -4,15 +4,8 @@ use serde_json::Value;
 
 use super::{nobody, FRESH_FOR, NOBODY};
 use crate::formats::lock::{Lock, SetAside, Standing, Untold};
-use crate::jellyfin::Account;
-
-/// What the server writes where an account allows any number of wrong passwords.
-const ANY_NUMBER: i64 = -1;
-
-pub(super) const PROVIDER: &str = "AuthenticationProviderId";
-const ALLOWED: &str = "LoginAttemptsBeforeLockout";
-const COUNTED: &str = "InvalidLoginAttemptCount";
-const DISABLED: &str = "IsDisabled";
+use crate::media::Account;
+use crate::policy::{unanswered as holds, with, ALLOWED, ANY_NUMBER, COUNTED, DISABLED, PROVIDER};
 
 /// How a lock that fell at `at` on an account that is off, its policy `policy`, stands at
 /// `now`: about to be held where it is fresh and the wrong passwords counted explain it.
@@ -54,7 +47,13 @@ pub(super) fn carried_on(
     closed: Option<bool>,
 ) -> (Standing, Option<Value>) {
     let Some(account) = account else {
-        return (Standing::Gone, None);
+        let away = match &lock.standing {
+            Standing::Taking(aside) | Standing::Held(aside) | Standing::Away(aside) => {
+                Standing::Away(aside.clone())
+            }
+            _ => Standing::Gone,
+        };
+        return (away, None);
     };
     let policy = &account.policy;
     let over = |aside: &SetAside| {
@@ -66,7 +65,7 @@ pub(super) fn carried_on(
         (standing, lifted(policy, aside))
     };
     match &lock.standing {
-        Standing::Taking(aside) if holds(policy) => {
+        Standing::Taking(aside) | Standing::Away(aside) if holds(policy) => {
             let fell = account.disabled && closed == Some(false);
             match fell.then(|| judged(now, lock.at, policy, Some(aside))) {
                 Some(Standing::Taking(aside)) => {
@@ -76,13 +75,17 @@ pub(super) fn carried_on(
                 _ => over(aside),
             }
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled && closed == Some(true) => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_)
+            if account.disabled && closed == Some(true) =>
+        {
             (Standing::LeftOff, None)
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled && closed.is_none() => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_)
+            if account.disabled && closed.is_none() =>
+        {
             (Standing::NotTold(Untold::Unread), None)
         }
-        Standing::Seen | Standing::Taking(_) if account.disabled => {
+        Standing::Seen | Standing::Taking(_) | Standing::Away(_) if account.disabled => {
             match judged(now, lock.at, policy, None) {
                 Standing::Taking(aside) => (Standing::Held(aside), Some(held(policy.clone()))),
                 untold => (untold, None),
@@ -91,14 +94,6 @@ pub(super) fn carried_on(
         Standing::Held(aside) => over(aside),
         _ => (Standing::Lifted, None),
     }
-}
-
-/// Whether `policy` is one no password opens.
-fn holds(policy: &Value) -> bool {
-    policy
-        .get(PROVIDER)
-        .and_then(Value::as_str)
-        .is_some_and(nobody)
 }
 
 /// `policy` with the account switched on and no password opening it, the wrong ones offered
@@ -133,14 +128,4 @@ fn lifted(policy: &Value, aside: &SetAside) -> Option<Value> {
             (COUNTED, 0.into()),
         ],
     ))
-}
-
-/// `policy` with each of `fields` written.
-pub(super) fn with<const COUNT: usize>(mut policy: Value, fields: [(&str, Value); COUNT]) -> Value {
-    if let Some(held) = policy.as_object_mut() {
-        for (field, value) in fields {
-            held.insert(field.to_owned(), value);
-        }
-    }
-    policy
 }

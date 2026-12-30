@@ -4,12 +4,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{doubt, files, fresh, media_server, now, record, recorded, Service};
+use super::recording::Records;
+use super::{doubt, fresh, media_server, now, Service};
 use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
+use crate::formats::server::Dialect;
+use crate::formats::waiting::Waiting;
 use crate::formats::Unreadable;
-use crate::jellyfin::normalised;
-use crate::locking::{Keeping, Short};
+use crate::locking::{Beneath, Keeping as _, Short};
+use crate::media::{normalised, MediaServer};
+use crate::waiting::Known;
 
 /// How often the service looks for accounts the media server locked.
 pub(super) const LOOK: Duration = Duration::from_secs(10);
@@ -60,53 +64,134 @@ pub(super) const fn said(ended: Option<Short>) -> &'static str {
             "the media server answers and will not say which accounts it locked, so no new one is \
              let in again"
         }
+        Some(Short::Unhanded) => {
+            "no key or no certificate pin is held for the media server, so no invitation is taken \
+             back, no one-time code ends and no locked account is let in again"
+        }
         Some(Short::Unkept) => {
             "the record of locked accounts cannot be written, so none is let in again"
         }
     }
 }
 
-/// The configuration directory, as the place the record of locks is kept.
-struct Records<'a>(&'a Path);
-
-impl Keeping for Records<'_> {
-    async fn keep(&self, locks: &Locks) -> bool {
-        recorded(self.0, File::Locks, &locks.written()).await
+/// One look at `at` for accounts the media server locked and one-time codes used, and why it
+/// ended early where it did. Where no key or certificate pin is held there is no server to
+/// ask, and nothing is done.
+pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
+    let _recording = service.recording.lock().await;
+    match media_server(&service.settings).await {
+        Some(server) => sought(service, &server, at).await,
+        None => Err(Short::Unhanded),
     }
 }
 
-/// One look at `at` for accounts the media server locked, and why it ended early where it
-/// did. Where no key or certificate pin is held there is no server to ask, and nothing is
-/// done.
+/// [`looked`] on `server`, where the caller holds the lock on what is recorded. A media server
+/// that lifts its own locks is asked for none.
+///
+/// A decline that was cut off is finished first. Whether a one-time code was used is looked at
+/// before any invitation is taken back, and none is while the media server does not answer or
+/// that use cannot be recorded: an account somebody opened with its code is theirs. Locks are
+/// looked for all the same where only the record fails, so a hold that is over is lifted.
+/// Invitations are taken back before any lock is taken over, so none whose window has closed
+/// is let in again.
+pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let config = &service.settings.config;
+    let records = Records(config);
+    let waited = match super::declining::finished(&records, server, at).await {
+        Ok(()) => waited(config, server, at).await,
+        cut => cut,
+    };
+    if matches!(waited, Err(Short::Silent | Short::Keyless)) {
+        if let Ok(locks) = records.locks().await {
+            let _ = records.keep(&locks.answered(false, at)).await;
+        }
+    }
+    match waited {
+        Err(Short::Unkept) => {}
+        Err(short) => return Err(short),
+        Ok(()) => {
+            if !super::took_back(service, at).await {
+                eprintln!("decline: invitations were taken back and that could not be recorded");
+            }
+        }
+    }
+    let locks = if server.dialect == Dialect::Jellyfin {
+        locks_sought(config, server, at).await
+    } else {
+        Ok(())
+    };
+    waited.and(locks)
+}
+
+/// Whose invitation is open kept open to them, and each one-time code used ended.
+///
+/// Where the table or the claims cannot be read, whose accounts these are is not known and
+/// nothing is written. The record of waiting accounts is set aside where it cannot be read,
+/// and never taken for an empty one.
+async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let records = Records(config);
+    let (table, claims, locks) = match (
+        records.table().await,
+        records.claims().await,
+        records.locks().await,
+    ) {
+        (Ok(table), Ok(claims), Ok(locks)) => (table, claims, locks),
+        (Err(why), ..) | (_, Err(why), _) | (_, _, Err(why)) => {
+            eprintln!("decline: no open invitation was looked after, because {why}");
+            return Ok(());
+        }
+    };
+    let waiting = match records.waiting().await {
+        Ok(waiting) => waiting,
+        Err(unreadable) => fresh(config, File::Waiting, &unreadable, at)
+            .await
+            .then(Waiting::default)
+            .ok_or(Short::Unkept)?,
+    };
+    let lapses = records.lapses().await.ok();
+    let known = Known {
+        table: &table,
+        refusals: &records.refusals().await.unwrap_or_default(),
+        lapses: lapses.as_ref(),
+        claims: &claims,
+        locks: &locks,
+    };
+    let server = (server, server.dialect);
+    crate::waiting::passed(at, &known, waiting, server, &records)
+        .await
+        .1
+}
+
+/// The accounts the media server locked looked for, and each carried on.
 ///
 /// A record that cannot be read is set aside and never taken for an empty one; where it
-/// cannot be set aside, no lock is taken over. Invitations whose window has closed are taken
-/// back first, so none is let in again in the minute before that would happen.
-pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
-    let _recording = service.recording.lock().await;
-    let config = &service.settings.config;
-    let Some(server) = media_server(&service.settings).await else {
-        return Ok(());
-    };
-    let locks = match record(config, File::Locks, Locks::read).await {
+/// cannot be set aside, no lock is taken over.
+async fn locks_sought(config: &Path, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let records = Records(config);
+    let locks = match records.locks().await {
         Ok(locks) => locks,
         Err(unreadable) => fresh(config, File::Locks, &unreadable, at)
             .await
             .then(Locks::default)
             .ok_or(Short::Unkept)?,
     };
-    if !super::took_back(service, at).await {
-        eprintln!("decline: invitations were taken back and that could not be recorded");
-    }
+    let waiting = records.waiting().await.unwrap_or_default();
+    let server = Beneath {
+        server,
+        locks: &locks.clone(),
+        waiting: &waiting,
+    };
     let closing = Closing::read(config, at).await;
     let closed = |account: &str, by: u64| closing.of(account, by);
-    let records = Records(config);
     let before = locks.clone();
     let (locks, ended) = crate::locking::passed(at, locks, &server, &records, closed).await;
     for line in passed_by(&before, &locks) {
         eprintln!("decline: {line}");
     }
-    let answered = !matches!(ended, Err(Short::Silent | Short::Keyless | Short::Refused));
+    let answered = !matches!(
+        ended,
+        Err(Short::Silent | Short::Keyless | Short::Refused | Short::Unhanded)
+    );
     let noted = locks.clone().answered(answered, at);
     if noted != locks && !records.keep(&noted).await {
         return Err(Short::Unkept);
@@ -182,9 +267,10 @@ struct Closing {
 impl Closing {
     /// What `config` holds of it at `at`.
     async fn read(config: &Path, at: u64) -> Self {
-        let table = record(config, File::Table, known).await;
-        let (_, refusals) = files(config).await;
-        let lapses = record(config, File::Lapses, Lapses::read).await;
+        let records = Records(config);
+        let table = records.read(File::Table, known).await;
+        let refusals = records.refusals().await;
+        let lapses = records.lapses().await;
         Self {
             doubted: doubt(config, &lapses, &refusals).await.is_some(),
             table,

@@ -1,28 +1,32 @@
-//! The decline service: the one process that answers an invitation's decline address.
+//! The decline service: the one process that answers an invitation's personal link.
 //!
 //! It runs in the stack beside the household front door, restarted by the stack's
-//! policy, and is the only thing that serves the decline address. It shows the
-//! invitation a token names, and on a refusal disables the account made for it and
-//! records the refusal for the core. Once a minute it takes back every invitation whose
-//! window has closed, and records what it did. Every ten seconds it looks whether the media
-//! server locked an account for wrong passwords, and lets it in again after a quarter of an
-//! hour. It speaks `invite.decline` to the core on a
-//! port of its own.
+//! policy, and is the only thing that serves that page. There an invited person chooses their
+//! own password, or declines: on a refusal it disables the account made for them and records
+//! that for the core. Every ten seconds it looks whether a one-time code was used, which it then
+//! ends, takes back every invitation whose window has closed, and lets an account in again a
+//! quarter of an hour after the media server locked it for wrong passwords. It speaks
+//! `invite.decline` to the core on a port of its own.
 
+mod claiming;
 mod declining;
 mod formats;
 mod holding;
-mod jellyfin;
 mod lapsing;
 mod limit;
 mod locking;
+mod media;
 mod page;
+mod policy;
 mod serving;
 mod settings;
 mod speaking;
+mod waiting;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
+
+use tokio::signal::unix::{signal, SignalKind};
 
 /// Where the service answers the household inside its container. The stack publishes it
 /// at the household binding tier; the port inside never changes.
@@ -45,20 +49,28 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            let config = settings.config.clone();
             let service = serving::Service::new(settings, limit::Limit::standard());
             let stopped = async {
-                let _ = tokio::signal::ctrl_c().await;
+                match signal(SignalKind::terminate()) {
+                    Ok(mut told) => tokio::select! {
+                        _ = told.recv() => {}
+                        _ = tokio::signal::ctrl_c() => {}
+                    },
+                    Err(_) => {
+                        let _ = tokio::signal::ctrl_c().await;
+                    }
+                }
             };
-            tokio::select! {
+            let code = tokio::select! {
                 code = serving::serve(LISTEN, service.clone(), stopped) => code,
-                () = serving::lapsing(service.clone()) => ExitCode::FAILURE,
-                () = serving::locking(service) => ExitCode::FAILURE,
-                stopped = speaking::serve(CONTRACT, &config) => {
+                () = serving::locking(service.clone()) => ExitCode::FAILURE,
+                stopped = speaking::serve(CONTRACT, service.clone()) => {
                     eprintln!("decline: invite.decline is not answered on {CONTRACT}: {stopped:?}");
                     ExitCode::FAILURE
                 }
-            }
+            };
+            service.settled().await;
+            code
         }
         Some("health") => serving::healthy(LISTEN.port()).await,
         Some(other) => {

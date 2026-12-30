@@ -1,12 +1,14 @@
 //! The record of the accounts the media server locked for wrong passwords, and of what the
 //! service did with each.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::decline::File;
 use super::shape::{formatted, read, written};
 use super::Unreadable;
-use crate::jellyfin::normalised;
+use crate::media::normalised;
 
 /// The shape of [`Locks`] this build reads and writes.
 pub(crate) const FORMAT: u32 = 1;
@@ -56,8 +58,11 @@ pub(crate) enum Standing {
     Lifted,
     /// Somebody switched the account off meanwhile, so it stays off.
     LeftOff,
-    /// The media server no longer holds the account.
+    /// The media server holds no such account.
     Gone,
+    /// The media server does not know the account no password opened: it was removed, or
+    /// another server is acted on for now. It is carried on where one knows it again.
+    Away(SetAside),
     /// It stays off, because it could not be told who switched it off.
     NotTold(Untold),
 }
@@ -65,7 +70,15 @@ pub(crate) enum Standing {
 impl Standing {
     /// Whether nothing is left to do for it.
     pub(crate) const fn over(&self) -> bool {
-        !matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
+        !matches!(
+            self,
+            Self::Seen | Self::Taking(_) | Self::Held(_) | Self::Away(_)
+        )
+    }
+
+    /// Whether the account, which the media server knows, is not let in again yet.
+    const fn stands(&self) -> bool {
+        matches!(self, Self::Seen | Self::Taking(_) | Self::Held(_))
     }
 }
 
@@ -94,7 +107,7 @@ impl Lock {
     /// then on, with what this one set aside.
     fn fallen_again(self, newer: Self) -> Self {
         let standing = match self.standing {
-            Standing::Held(aside) => Standing::Taking(aside),
+            Standing::Held(aside) | Standing::Away(aside) => Standing::Taking(aside),
             other => other,
         };
         Self {
@@ -123,21 +136,20 @@ pub(crate) struct Blurred {
 pub(crate) struct Seen {
     /// The moment every entry before which was looked at, in seconds since the Unix epoch.
     pub(crate) at: u64,
-    /// Every lock entry looked at from that moment on, by the server's number for it.
-    pub(crate) entries: Vec<u64>,
+    /// Every lock entry looked at from that moment on, by the server's number for it and its
+    /// moment: another media server numbers its own.
+    pub(crate) entries: BTreeSet<(u64, u64)>,
 }
 
 impl Seen {
     /// Whether the entry `number` of the moment `at` was looked at.
     pub(crate) fn holds(&self, number: u64, at: u64) -> bool {
-        at < self.at || self.entries.contains(&number)
+        at < self.at || self.entries.contains(&(number, at))
     }
 
-    /// This, with the entry `number` looked at too.
-    fn with(mut self, number: u64) -> Self {
-        if !self.entries.contains(&number) {
-            self.entries.push(number);
-        }
+    /// This, with the entry `number` of the moment `at` looked at too.
+    fn with(mut self, number: u64, at: u64) -> Self {
+        self.entries.insert((number, at));
         self
     }
 }
@@ -175,13 +187,13 @@ impl Default for Locks {
 }
 
 impl Locks {
-    /// These, with the entry `number` looked at and `lock`, where it is one, recorded.
+    /// These, with the entry `number` of the moment `at` looked at and `lock`, where it is one, recorded.
     ///
     /// An account has one unfinished lock at most: where one is left to do, `lock` is that one
     /// fallen again, which moves its time on and keeps what was set aside.
     #[must_use]
-    pub(crate) fn looked_at(mut self, number: u64, lock: Option<Lock>) -> Self {
-        self.seen = self.seen.with(number);
+    pub(crate) fn looked_at(mut self, (number, at): (u64, u64), lock: Option<Lock>) -> Self {
+        self.seen = self.seen.with(number, at);
         if let Some(lock) = lock {
             let left = self.left_place(&lock.account);
             let lock = match left.map(|place| self.kept.remove(place)) {
@@ -253,7 +265,9 @@ impl Locks {
             .rev()
             .filter(|lock| normalised(&lock.account) == normalised(account))
             .find_map(|lock| match &lock.standing {
-                Standing::Taking(aside) | Standing::Held(aside) => Some(aside),
+                Standing::Taking(aside) | Standing::Held(aside) | Standing::Away(aside) => {
+                    Some(aside)
+                }
                 _ => None,
             })
     }
@@ -270,11 +284,25 @@ impl Locks {
         left
     }
 
-    /// These, without the locks that were over long before `now`.
+    /// These as they stand at `now` where the clock was set back since: looked through up to
+    /// `looked` at the latest, no unfinished lock dated after now, and none lasting beyond
+    /// `until`.
+    #[must_use]
+    pub(crate) fn set_back(mut self, now: u64, (looked, until): (u64, u64)) -> Self {
+        self.seen.at = self.seen.at.min(looked);
+        for lock in self.kept.iter_mut().filter(|lock| !lock.standing.over()) {
+            lock.at = lock.at.min(now);
+            lock.until = lock.until.min(until);
+        }
+        self
+    }
+
+    /// These, without the locks that were over long before `now`, or whose account the media
+    /// server has not known for as long.
     #[must_use]
     pub(crate) fn pruned(mut self, now: u64) -> Self {
         self.kept
-            .retain(|lock| !lock.standing.over() || lock.at.saturating_add(KEPT_FOR) > now);
+            .retain(|lock| lock.at.saturating_add(KEPT_FOR) > now || lock.standing.stands());
         self.blurred
             .retain(|one| one.met.saturating_add(KEPT_FOR) > now);
         self
