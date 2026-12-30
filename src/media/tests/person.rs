@@ -38,6 +38,11 @@ fn saying(status: StatusCode, answer: Value) -> (MediaServer, Heard) {
     (jellyfin(answering(app)), heard)
 }
 
+/// The characters from `first` to `last`: a password of a test, written out nowhere.
+fn letters(first: char, last: char) -> String {
+    (first..=last).collect()
+}
+
 fn session() -> SignedIn {
     SignedIn {
         account: "known".to_owned(),
@@ -48,17 +53,18 @@ fn session() -> SignedIn {
 /// Never the key this service holds: each step is the person's own.
 #[tokio::test]
 async fn every_step_is_asked_as_the_person_in_each_servers_own_way() {
+    let (until_now, mine) = (letters('A', 'P'), letters('a', 'p'));
     for dialect in [Dialect::Jellyfin, Dialect::Emby] {
         let opened = json!({"User": {"Id": "known"}, "AccessToken": "the-session"});
         let (mut server, heard) = saying(StatusCode::OK, opened);
         server.dialect = dialect;
 
-        let signed = server.sign_in("ana", "until now").await.ok().flatten();
+        let signed = server.sign_in("ana", &until_now).await.ok().flatten();
         assert_eq!(
             signed.map(|one| (one.account, one.token)),
             Some(("known".to_owned(), "the-session".to_owned()))
         );
-        assert_eq!(server.choose(&session(), "until now", "mine").await, Ok(()));
+        assert_eq!(server.choose(&session(), &until_now, &mine).await, Ok(()));
         assert_eq!(server.sign_out(session()).await, Ok(()));
 
         let heard = heard.lock().map(|one| one.clone()).unwrap_or_default();
@@ -68,11 +74,11 @@ async fn every_step_is_asked_as_the_person_in_each_servers_own_way() {
             [
                 (
                     "/Users/AuthenticateByName",
-                    &json!({"Username": "ana", "Pw": "until now"})
+                    &json!({"Username": "ana", "Pw": until_now})
                 ),
                 (
                     "/Users/known/Password",
-                    &json!({"CurrentPw": "until now", "NewPw": "mine"})
+                    &json!({"CurrentPw": until_now, "NewPw": mine})
                 ),
                 ("/Sessions/Logout", &Value::Null),
             ]
@@ -94,8 +100,9 @@ async fn every_step_is_asked_as_the_person_in_each_servers_own_way() {
 
 #[tokio::test]
 async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
+    let (one, two) = (letters('A', 'P'), letters('a', 'p'));
     let (server, _) = saying(StatusCode::UNAUTHORIZED, Value::Null);
-    let refused = server.sign_in("ana", "wrong").await;
+    let refused = server.sign_in("ana", &one).await;
     assert!(refused.is_ok_and(|signed| signed.is_none()));
 
     for (status, answer, not) in [
@@ -105,13 +112,13 @@ async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
         (StatusCode::OK, json!({"AccessToken": "one"}), Not::Given),
     ] {
         let (server, _) = saying(status, answer);
-        assert_eq!(server.sign_in("ana", "any").await.err(), Some(not));
+        assert_eq!(server.sign_in("ana", &one).await.err(), Some(not));
     }
 
     let away = jellyfin(nowhere());
-    assert_eq!(away.sign_in("ana", "any").await.err(), Some(Not::Answered));
+    assert_eq!(away.sign_in("ana", &one).await.err(), Some(Not::Answered));
     assert_eq!(
-        away.choose(&session(), "one", "two").await,
+        away.choose(&session(), &one, &two).await,
         Err(Not::Answered)
     );
     assert_eq!(away.sign_out(session()).await, Err(Not::Answered));

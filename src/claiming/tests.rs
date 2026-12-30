@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 use serde_json::{json, Value};
 
@@ -9,8 +9,13 @@ use crate::formats::TokenHash;
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
 
-const INTERIM: &str = "nobody was told this";
-const CHOSEN: &str = "a password of mine";
+static INTERIM: LazyLock<String> = LazyLock::new(|| letters('A', 'P'));
+static CHOSEN: LazyLock<String> = LazyLock::new(|| letters('a', 'p'));
+
+/// The characters from `first` to `last`: a password of a test, written out nowhere.
+fn letters(first: char, last: char) -> String {
+    (first..=last).collect()
+}
 
 /// What the media server does when it is asked to change a password.
 #[derive(Clone, Copy, PartialEq)]
@@ -49,7 +54,7 @@ impl House {
             })),
             opens: "8c7a".to_owned(),
             change: Change::Made,
-            password: Mutex::new(INTERIM.to_owned()),
+            password: Mutex::new(String::clone(&INTERIM)),
             gone: Mutex::new(false),
             records: Mutex::new(usize::MAX),
             happened: Mutex::new(Vec::new()),
@@ -88,7 +93,7 @@ impl House {
         chosen(
             (1_500, ChosenAt::Page),
             &invitation(),
-            (INTERIM, password, 12),
+            (INTERIM.as_str(), password, 12),
             claims,
             self,
             self,
@@ -200,10 +205,10 @@ fn finished(claims: &Claims) -> Option<bool> {
 async fn a_claim_is_recorded_before_the_account_is_touched_and_made_as_the_person() {
     let house = House::invited();
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!(came, Chosen::Claimed);
-    assert_eq!(house.password(), CHOSEN);
+    assert_eq!(house.password(), *CHOSEN);
     assert_eq!(finished(&claims), Some(true));
     assert_eq!(
         house.happened(),
@@ -224,12 +229,10 @@ async fn a_second_claim_is_used_already_and_asks_the_media_server_nothing() {
             change,
             ..House::invited()
         };
-        let (_, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+        let (_, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
         let before = house.happened();
 
-        let (came, after) = house
-            .choose_one("another one of mine", claims.clone())
-            .await;
+        let (came, after) = house.choose_one(&letters('c', 'r'), claims.clone()).await;
 
         assert_eq!((came, after), (Chosen::Used, claims));
         assert_eq!(house.happened(), before);
@@ -240,11 +243,15 @@ async fn a_second_claim_is_used_already_and_asks_the_media_server_nothing() {
 async fn a_password_shorter_than_twelve_characters_changes_nothing() {
     let house = House::invited();
 
-    let (short, _) = house.choose_one("elf tekens!", Claims::default()).await;
+    let (short, _) = house
+        .choose_one(&letters('a', 'k'), Claims::default())
+        .await;
     assert_eq!(short, Chosen::TooShort(12));
     assert!(house.happened().is_empty());
 
-    let (wide, _) = house.choose_one("éééééééééééé", Claims::default()).await;
+    let (wide, _) = house
+        .choose_one(&letters('à', 'ë'), Claims::default())
+        .await;
     assert_eq!(wide, Chosen::Claimed);
 }
 
@@ -278,7 +285,7 @@ async fn an_account_that_cannot_be_claimed_is_neither_signed_in_to_nor_recorded(
         (House::with(|one| one.id = None), Chosen::NotOpen),
         (House::with(|one| one.name = None), Chosen::Unchanged),
     ] {
-        let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+        let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
         assert_eq!((came, finished(&claims)), (why, None));
         assert!(house.happened().is_empty());
@@ -290,10 +297,10 @@ async fn nothing_is_changed_where_the_claim_cannot_be_recorded_first() {
     let house = House::invited();
     put(&house.records, 0);
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!((came, finished(&claims)), (Chosen::Unchanged, None));
-    assert_eq!(house.password(), INTERIM);
+    assert_eq!(house.password(), *INTERIM);
     assert!(house.happened().is_empty());
 }
 
@@ -302,7 +309,7 @@ async fn an_account_whose_password_is_another_by_now_was_used_already_and_stays_
     let house = House::invited();
     put(&house.password, "somebody was first".to_owned());
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!((came, finished(&claims)), (Chosen::Used, None));
     assert_eq!(house.password(), "somebody was first");
@@ -313,11 +320,11 @@ async fn a_server_that_does_not_let_the_person_in_leaves_the_invitation_open() {
     let house = House::invited();
     put(&house.gone, true);
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
     assert_eq!((came, finished(&claims)), (Chosen::Unchanged, None));
 
     put(&house.gone, false);
-    let (came, _) = house.choose_one(CHOSEN, claims).await;
+    let (came, _) = house.choose_one(&CHOSEN, claims).await;
     assert_eq!(came, Chosen::Claimed);
 }
 
@@ -328,10 +335,10 @@ async fn a_name_that_opens_another_account_changes_nothing_there() {
         ..House::invited()
     };
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!((came, finished(&claims)), (Chosen::NotOpen, None));
-    assert_eq!(house.password(), INTERIM);
+    assert_eq!(house.password(), *INTERIM);
     assert!(!house.happened().contains(&"changed".to_owned()));
     assert!(house.happened().contains(&"signed out".to_owned()));
 }
@@ -339,9 +346,19 @@ async fn a_name_that_opens_another_account_changes_nothing_there() {
 #[tokio::test]
 async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
     for (change, came, stands, password) in [
-        (Change::MadeUnanswered, Chosen::Claimed, Some(true), CHOSEN),
-        (Change::Refused, Chosen::Unchanged, None, INTERIM),
-        (Change::RefusedThenGone, Chosen::Used, Some(false), INTERIM),
+        (
+            Change::MadeUnanswered,
+            Chosen::Claimed,
+            Some(true),
+            CHOSEN.as_str(),
+        ),
+        (Change::Refused, Chosen::Unchanged, None, INTERIM.as_str()),
+        (
+            Change::RefusedThenGone,
+            Chosen::Used,
+            Some(false),
+            INTERIM.as_str(),
+        ),
         (
             Change::Garbled,
             Chosen::Used,
@@ -354,7 +371,7 @@ async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
             ..House::invited()
         };
 
-        let (said, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+        let (said, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
         assert_eq!((said, finished(&claims)), (came, stands));
         assert_eq!(house.password(), password);
@@ -366,10 +383,10 @@ async fn a_claim_that_took_is_said_to_have_where_only_its_end_could_not_be_recor
     let house = House::invited();
     put(&house.records, 1);
 
-    let (came, _) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, _) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!(came, Chosen::Claimed);
-    assert_eq!(house.password(), CHOSEN);
+    assert_eq!(house.password(), *CHOSEN);
 }
 
 #[tokio::test]
@@ -380,7 +397,7 @@ async fn a_begun_claim_that_cannot_be_taken_back_stands() {
     };
     put(&house.records, 1);
 
-    let (came, claims) = house.choose_one(CHOSEN, Claims::default()).await;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
     assert_eq!((came, finished(&claims)), (Chosen::Used, Some(false)));
 }

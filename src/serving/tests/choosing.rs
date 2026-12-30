@@ -1,7 +1,7 @@
 //! Choosing a password with a personal link, on a media server that keeps passwords.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use axum::body::{to_bytes, Body};
@@ -29,10 +29,19 @@ use crate::locking::{Short, NOBODY};
 
 const SECRET: &str = "the-secret-of-the-link";
 const INTERIM: &str = "bcdfghjkmn";
-const MINE: &str = "a password of mine";
 const SET: &str = "Your password is set";
 const SHUT: &str = "This invitation is no longer open";
 const UNCHANGED: &str = "Your password was not changed.";
+
+/// A password with a space in it, as a form sends one.
+static MINE: LazyLock<String> =
+    LazyLock::new(|| [letters('a', 'h'), letters(' ', ' '), letters('i', 'p')].concat());
+static OURS: LazyLock<String> = LazyLock::new(|| letters('A', 'P'));
+
+/// The characters from `first` to `last`: a password of a test, written out nowhere.
+fn letters(first: char, last: char) -> String {
+    (first..=last).collect()
+}
 
 /// A media server that holds one account and its password.
 struct Kept {
@@ -342,21 +351,21 @@ async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
     assert_eq!(header("cache-control"), Some("no-store"));
     assert_eq!(header("referrer-policy"), Some("no-referrer"));
 
-    let said = ana.chooses(MINE).await;
+    let said = ana.chooses(&MINE).await;
 
     assert!(said.contains(SET), "{said}");
-    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
-    assert!(!said.contains(MINE));
+    assert!(!said.contains(MINE.as_str()));
     let made = ana.contract().claims().await.unwrap_or_default().claims;
     assert_eq!(made.first().map(|one| one.by), Some(ClaimedAt::Page));
 
-    let again = ana.chooses("another password").await;
+    let again = ana.chooses(&OURS).await;
     assert!(again.contains("This invitation was used already"));
-    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.password(), *MINE);
 }
 
 #[tokio::test]
@@ -373,9 +382,9 @@ async fn two_that_differ_or_one_too_short_change_nothing_and_ask_the_server_noth
     let ana = Invited::new("wrong");
     let short = "That password is too short.";
 
-    let differ = ana.types(MINE, "a password of yours").await;
+    let differ = ana.types(&MINE, &OURS).await;
     assert!(differ.contains("These two passwords are not the same."));
-    assert!(ana.chooses("elf tekens!").await.contains(short));
+    assert!(ana.chooses(&letters('a', 'k')).await.contains(short));
     let path = format!("/invitation/{SECRET}/password");
     for sent in ["nothing of the kind", &"x".repeat(9_000)] {
         assert!(ana.sends(&path, sent, false).await.1.contains(short));
@@ -383,7 +392,7 @@ async fn two_that_differ_or_one_too_short_change_nothing_and_ask_the_server_noth
 
     assert!(ana.asked().is_empty());
     assert!(ana.claims().claims.is_empty());
-    assert!(ana.chooses(MINE).await.contains(SET));
+    assert!(ana.chooses(&MINE).await.contains(SET));
 }
 
 /// Whoever holds no secret of the table reads one and the same page, whatever they send.
@@ -397,20 +406,24 @@ async fn everybody_without_an_open_secret_is_told_the_same_and_the_server_is_not
     let over = table(lapsed.issued, now() - 5, false, sealed(lapsed.issued));
     lapsed.config.write(File::Table, &over.written());
 
-    for (house, secret) in [(&ana, "unknown"), (&lapsed, SECRET)] {
-        for (path, sent) in [
+    for (whose, house, secret) in [("nobody's", &ana, "unknown"), ("lapsed", &lapsed, SECRET)] {
+        for (at, sent) in [
             ("", String::new()),
-            ("/password", form("a", "b")),
-            ("/password", form(MINE, MINE)),
+            ("/password", form(&MINE, &OURS)),
+            ("/password", form(&MINE, &MINE)),
             ("/decline", "x=1".to_owned()),
         ] {
-            let path = format!("/invitation/{secret}{path}");
+            let path = format!("/invitation/{secret}{at}");
             let (status, body, headers) = house.sends(&path, &sent, false).await;
 
-            assert_eq!((status, body), (StatusCode::OK, unknown.clone()), "{path}");
-            assert_eq!(headers, first, "{path}");
+            assert_eq!(
+                (status, body),
+                (StatusCode::OK, unknown.clone()),
+                "{whose}{at}"
+            );
+            assert_eq!(headers, first, "{whose}{at}");
         }
-        assert!(house.asked().is_empty(), "{secret}");
+        assert!(house.asked().is_empty(), "{whose}");
     }
 }
 
@@ -424,9 +437,9 @@ async fn a_code_used_on_a_television_ends_and_the_link_still_takes_a_password() 
     let used = ana.contract().claims().await.unwrap_or_default();
     assert_eq!(used.codes.first().map(|code| code.at), Some(at));
 
-    assert!(ana.chooses(MINE).await.contains(SET));
+    assert!(ana.chooses(&MINE).await.contains(SET));
 
-    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
 }
@@ -459,9 +472,9 @@ async fn an_account_opened_with_a_code_can_still_be_declined() {
     assert_eq!(ana.policy("IsDisabled"), json!(true));
     let refusals = Refusals::read(&ana.config.read(File::Refusals)).unwrap_or_default();
     assert!(refusals.of(&TokenHash::of(SECRET)).is_some());
-    let after = ana.chooses(MINE).await;
+    let after = ana.chooses(&MINE).await;
     assert!(after.contains("This invitation was declined"));
-    let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+    let claimed = ana.contract().claim(SECRET, &MINE).await.ok();
     assert_eq!(claimed, Some(Claiming::NotOpen));
     assert_eq!(ana.password(), INTERIM);
 }
@@ -495,9 +508,9 @@ async fn a_hold_for_wrong_passwords_does_not_stand_in_the_way_of_the_link() {
     });
     ana.config.write(File::Locks, &held.to_string());
 
-    assert!(ana.chooses(MINE).await.contains(SET));
+    assert!(ana.chooses(&MINE).await.contains(SET));
 
-    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
     assert_eq!(looked(&ana.service, at + 901).await, Ok(()));
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
@@ -508,16 +521,15 @@ async fn a_hold_for_wrong_passwords_does_not_stand_in_the_way_of_the_link() {
 async fn of_two_claims_at_once_one_is_told_it_was_used() {
     let ana = Invited::new("twice");
     let holding = ana.contract();
-    let ours = "a password of ours";
 
-    let (page, app) = tokio::join!(ana.chooses(MINE), holding.claim(SECRET, ours));
+    let (page, app) = tokio::join!(ana.chooses(&MINE), holding.claim(SECRET, &OURS));
 
     let page_won = page.contains(SET);
     assert_eq!(page.contains("used already"), !page_won);
     let (came, password) = if page_won {
-        (Claiming::Used, MINE)
+        (Claiming::Used, MINE.as_str())
     } else {
-        (Claiming::Claimed, ours)
+        (Claiming::Claimed, OURS.as_str())
     };
     assert_eq!(app.ok(), Some(came));
     assert_eq!(ana.password(), password);
@@ -529,11 +541,12 @@ async fn the_app_claims_over_the_contract_under_the_same_rules() {
     let ana = Invited::new("contract");
     let holding = ana.contract();
 
+    let short = letters('a', 'e');
     for (secret, password, came) in [
-        ("unknown", MINE, Claiming::NotOpen),
-        (SECRET, "short", Claiming::TooShort { least: 12 }),
-        (SECRET, MINE, Claiming::Claimed),
-        (SECRET, MINE, Claiming::Used),
+        ("unknown", MINE.as_str(), Claiming::NotOpen),
+        (SECRET, short.as_str(), Claiming::TooShort { least: 12 }),
+        (SECRET, MINE.as_str(), Claiming::Claimed),
+        (SECRET, MINE.as_str(), Claiming::Used),
     ] {
         assert_eq!(holding.claim(secret, password).await.ok(), Some(came));
     }
@@ -551,13 +564,13 @@ async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsa
         let ana = Invited::new(&format!("silent-{silent_after}"));
         with(&ana.house, |house| house.silent_after = silent_after);
 
-        let said = ana.chooses(MINE).await;
+        let said = ana.chooses(&MINE).await;
         with(&ana.house, |house| house.silent_after = usize::MAX);
 
-        let took = ana.password() == MINE;
+        let took = ana.password() == *MINE;
         if said.contains(UNCHANGED) {
             assert!(!took, "{silent_after}");
-            assert!(ana.chooses(MINE).await.contains(SET), "{silent_after}");
+            assert!(ana.chooses(&MINE).await.contains(SET), "{silent_after}");
         } else if said.contains(SET) {
             assert!(took, "{silent_after}");
         } else {
@@ -573,7 +586,7 @@ async fn an_invitation_whose_secret_opens_no_password_is_not_open() {
         let unopened = table(ana.issued, ana.issued + 7_200, false, sealed);
         ana.config.write(File::Table, &unopened.written());
 
-        assert!(ana.chooses(MINE).await.contains(SHUT));
+        assert!(ana.chooses(&MINE).await.contains(SHUT));
     }
     assert!(ana.asked().is_empty());
 }
@@ -583,7 +596,7 @@ async fn without_a_key_no_password_is_chosen_and_the_invitation_stands() {
     let ana = Invited::new("keyless");
     let _ = std::fs::remove_file(ana.config.0.join(File::Key.name()));
 
-    assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+    assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
     assert!(ana.claims().claims.is_empty());
 }
 
@@ -599,7 +612,7 @@ async fn an_unreadable_table_or_record_of_claims_changes_nothing_and_says_so() {
             let (_, said, _) = ana.sends(&path, sent, false).await;
             assert!(said.contains("The house is not answering right now"));
         }
-        let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+        let claimed = ana.contract().claim(SECRET, &MINE).await.ok();
         assert_eq!(claimed, Some(Claiming::Unchanged));
         assert!(passed(&ana.service, ana.issued + 7_300).await);
         assert_eq!(looked(&ana.service, now()).await, Ok(()));
@@ -635,7 +648,7 @@ async fn a_name_that_opens_another_account_changes_no_password() {
     let ana = Invited::new("other");
     with(&ana.house, |house| house.opens = "another");
 
-    assert!(ana.chooses(MINE).await.contains(SHUT));
+    assert!(ana.chooses(&MINE).await.contains(SHUT));
     assert_eq!(ana.password(), INTERIM);
 }
 
@@ -643,7 +656,7 @@ async fn a_name_that_opens_another_account_changes_no_password() {
 /// and an account that is off is never switched on.
 #[tokio::test]
 async fn on_emby_the_link_works_through_a_lock_and_an_account_that_is_off_stays_off() {
-    for (off, said, password) in [(false, SET, MINE), (true, SHUT, INTERIM)] {
+    for (off, said, password) in [(false, SET, MINE.as_str()), (true, SHUT, INTERIM)] {
         let ana = Invited::new(&format!("emby-{off}"));
         with(&ana.house, |house| {
             house.policy = json!({
@@ -656,7 +669,7 @@ async fn on_emby_the_link_works_through_a_lock_and_an_account_that_is_off_stays_
         let server = ActsOn::at(Dialect::Emby, address);
         ana.config.write(File::Server, &server.written());
 
-        assert!(ana.chooses(MINE).await.contains(said), "{off}");
+        assert!(ana.chooses(&MINE).await.contains(said), "{off}");
 
         assert_eq!(ana.policy("IsDisabled"), json!(off));
         assert_eq!(ana.password(), password);
@@ -672,12 +685,12 @@ async fn a_media_server_that_cannot_be_read_back_is_not_asked() {
     for text in ["nothing".to_owned(), plain.written()] {
         ana.config.write(File::Server, &text);
 
-        assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+        assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
         assert!(ana.contract().locks().await.is_err());
     }
     let elsewhere = ActsOn::at(Dialect::Jellyfin, NOWHERE.to_owned());
     ana.config.write(File::Server, &elsewhere.written());
-    assert!(ana.chooses(MINE).await.contains(UNCHANGED));
+    assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
 
     assert!(ana.asked().is_empty());
 }
@@ -686,13 +699,13 @@ async fn a_media_server_that_cannot_be_read_back_is_not_asked() {
 async fn a_password_sent_too_often_is_turned_away() {
     let ana = Invited::new("limited");
     for _ in 0..100 {
-        assert!(ana.types(MINE, "another").await.contains("not the same"));
+        assert!(ana.types(&MINE, &OURS).await.contains("not the same"));
     }
 
     let path = format!("/invitation/{SECRET}/password");
-    let (status, said, _) = ana.sends(&path, &form(MINE, MINE), false).await;
+    let (status, said, _) = ana.sends(&path, &form(&MINE, &MINE), false).await;
     let (stranger, _, _) = ana
-        .sends("/invitation/unknown/password", &form(MINE, MINE), false)
+        .sends("/invitation/unknown/password", &form(&MINE, &MINE), false)
         .await;
 
     assert_eq!(stranger, StatusCode::OK);
@@ -706,7 +719,7 @@ async fn an_account_the_media_server_no_longer_holds_is_not_open() {
     let ana = Invited::new("gone");
     with(&ana.house, |house| house.odd = Odd::Gone);
 
-    assert!(ana.chooses(MINE).await.contains(SHUT));
+    assert!(ana.chooses(&MINE).await.contains(SHUT));
     assert!(ana.claims().claims.is_empty());
 }
 
@@ -717,7 +730,7 @@ async fn a_change_that_left_neither_password_counts_as_used() {
     let ana = Invited::new("neither");
     with(&ana.house, |house| house.odd = Odd::SetsAnother);
 
-    assert!(ana.chooses(MINE).await.contains("used already"));
+    assert!(ana.chooses(&MINE).await.contains("used already"));
 
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
@@ -760,12 +773,12 @@ async fn whoever_sends_too_often_keeps_nobody_else_from_their_invitation() {
     let ana = Invited::new("crowded");
     let path = "/invitation/unknown/password";
     for _ in 0..100 {
-        let _ = ana.sends(path, &form("a", "b"), false).await;
+        let _ = ana.sends(path, &form(&MINE, &OURS), false).await;
     }
-    let (status, _, _) = ana.sends(path, &form("a", "b"), false).await;
+    let (status, _, _) = ana.sends(path, &form(&MINE, &OURS), false).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
-    assert!(ana.chooses(MINE).await.contains(SET));
+    assert!(ana.chooses(&MINE).await.contains(SET));
 }
 
 /// A browser lets go of the connection when somebody taps twice, or loses the network.
@@ -773,14 +786,14 @@ async fn whoever_sends_too_often_keeps_nobody_else_from_their_invitation() {
 async fn a_claim_whose_browser_let_go_is_finished_all_the_same() {
     let ana = Invited::new("let-go");
     let held = ana.service.recording.lock().await;
-    let asking = tokio::time::timeout(Duration::from_millis(200), ana.chooses(MINE)).await;
+    let asking = tokio::time::timeout(Duration::from_millis(200), ana.chooses(&MINE)).await;
     assert!(asking.is_err());
     drop(held);
 
-    let again = ana.chooses("a password of ours").await;
+    let again = ana.chooses(&OURS).await;
 
     assert!(again.contains("used already"));
-    assert_eq!(ana.password(), MINE);
+    assert_eq!(ana.password(), *MINE);
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
@@ -983,8 +996,8 @@ async fn an_account_that_is_off_takes_no_password_through_its_link() {
             }
         });
 
-        assert!(ana.chooses(MINE).await.contains(SHUT));
-        let claimed = ana.contract().claim(SECRET, MINE).await.ok();
+        assert!(ana.chooses(&MINE).await.contains(SHUT));
+        let claimed = ana.contract().claim(SECRET, &MINE).await.ok();
         assert_eq!(claimed, Some(Claiming::NotOpen));
 
         assert_eq!(ana.policy("IsDisabled"), json!(true));
