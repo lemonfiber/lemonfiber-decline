@@ -7,17 +7,13 @@ use lemonfiber_contract::capabilities::invite::decline;
 /// What it calls itself as the upstream it answers for.
 pub const UPSTREAM: &str = "lemonfiber decline";
 
-/// The minor of `invite.decline` it answers up to.
-const MINOR: u32 = 1;
-
 /// What it says it is: the one contract it speaks, for itself.
 #[must_use]
 pub fn about() -> About {
     About {
-        speaks: vec![lemonfiber_contract::spoken_at(
+        speaks: vec![lemonfiber_contract::spoken(
             decline::CAPABILITY,
             decline::MAJOR,
-            MINOR,
         )],
         upstream: UPSTREAM.to_owned(),
         releases: Vec::new(),
