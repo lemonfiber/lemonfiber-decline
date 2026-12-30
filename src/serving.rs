@@ -69,7 +69,7 @@ impl Service {
 
     /// Wait until what was begun is finished, so a stop cuts nothing off half-way.
     pub(crate) async fn settled(&self) {
-        let _ = self.recording.lock().await;
+        drop(self.recording.lock().await);
     }
 }
 
