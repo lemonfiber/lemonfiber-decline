@@ -83,7 +83,7 @@ fn asked(at: SocketAddr, key: &str) -> Option<decline::Adapter> {
 fn it_says_it_speaks_invite_decline_for_itself() {
     let about = about();
 
-    assert_eq!(about.speaks, vec!["invite.decline@1".to_owned()]);
+    assert_eq!(about.speaks, vec!["invite.decline@1.1".to_owned()]);
     assert_eq!(about.upstream, UPSTREAM);
 }
 
