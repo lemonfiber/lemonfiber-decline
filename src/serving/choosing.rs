@@ -18,6 +18,11 @@ use crate::locking::{Locking as _, Short};
 use crate::media::{normalised, MediaServer, Server as _};
 use crate::waiting::Noting as _;
 
+mod trying;
+
+#[cfg(test)]
+pub(super) use trying::again;
+
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
 /// is told instead. The media server is not asked. A record of refusals or lapses that cannot
 /// be read stands in nobody's way: an account either closed is switched off.
@@ -83,21 +88,32 @@ pub(crate) async fn claimed(
     (secret, wanted): (String, String),
 ) -> Chosen {
     let claiming = tokio::spawn(async move {
-        let _recording = service.recording.lock().await;
-        let came = taken(&service, (now(), by), (&secret, &wanted)).await;
-        let came = came.unwrap_or_else(|unreadable| {
-            eprintln!("decline: no password was chosen, because {unreadable}");
-            Chosen::Unchanged
-        });
-        let claims = Records(&service.settings.config).claims().await;
-        let token = TokenHash::of(&secret);
-        if came == Chosen::Unchanged && claims.is_ok_and(|one| begun(&one, &token) == Some(true)) {
-            Chosen::Unsure { said_yes: false }
-        } else {
-            came
+        let came = once(&service, by, (&secret, &wanted)).await;
+        if matches!(came, Chosen::Unsure { .. }) {
+            let turn = service.turn(&TokenHash::of(&secret)).await;
+            let words = (secret, wanted);
+            tokio::spawn(trying::again(service, (by, turn), words, trying::APART));
         }
+        came
     });
     within(WAITED_FOR, claiming).await
+}
+
+/// One try at it, where nobody else changes what is recorded.
+async fn once(service: &Service, by: ChosenAt, (secret, wanted): (&str, &str)) -> Chosen {
+    let _recording = service.recording.lock().await;
+    let came = taken(service, (now(), by), (secret, wanted)).await;
+    let came = came.unwrap_or_else(|unreadable| {
+        eprintln!("decline: no password was chosen, because {unreadable}");
+        Chosen::Unchanged
+    });
+    let claims = Records(&service.settings.config).claims().await;
+    let token = TokenHash::of(secret);
+    if came == Chosen::Unchanged && claims.is_ok_and(|one| begun(&one, &token) == Some(true)) {
+        Chosen::Unsure { said_yes: false }
+    } else {
+        came
+    }
 }
 
 /// What `claiming` came to, or that it is not certain where it takes longer than `longest`.

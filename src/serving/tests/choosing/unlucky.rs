@@ -1,17 +1,28 @@
 //! What stands after a password was chosen at an unlucky moment.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 use super::super::locking::OWN;
 use super::super::now;
-use super::{with, Invited, Odd, INTERIM, MINE, SECRET, SET, UNCHANGED, UNSURE};
+use super::{with, Invited, Odd, INTERIM, MINE, OURS, SECRET, SET, UNCHANGED, UNSURE};
+use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{File, TokenHash};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::{Declining, Waiting};
 use crate::locking::{Short, NOBODY};
+use crate::serving::choosing::again;
 use crate::serving::looking::looked;
 
 const NUMBER: &str = "LoginAttemptsBeforeLockout";
+
+/// `password` tried again as the one typed at `turn`, without the wait before it.
+async fn try_again(ana: &Invited, password: &str, turn: u64) {
+    let words = (SECRET.to_owned(), password.to_owned());
+    let by = (ChosenAt::Page, turn);
+    again(ana.service.clone(), by, words, Duration::ZERO).await;
+}
 
 fn finished(ana: &Invited) -> Option<bool> {
     let claims = ana.claims();
@@ -172,4 +183,36 @@ async fn an_account_shut_again_right_after_its_password_was_chosen_is_opened_aga
     assert!(ana.chooses(&MINE).await.contains(SET));
 
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+}
+
+/// The server was silent as the password was to prove itself, and answers again a moment later.
+/// Nobody has to come back for it.
+#[tokio::test]
+async fn a_password_nobody_could_be_certain_of_proves_itself_once_the_server_answers() {
+    let ana = Invited::by("tried-again", true);
+    with(&ana.house, |house| house.odd = Odd::Besieged);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    assert_eq!(finished(&ana), Some(false));
+
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    try_again(&ana, &MINE, 1).await;
+
+    assert_eq!(finished(&ana), Some(true));
+    assert_eq!(ana.password(), *MINE);
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+}
+
+/// Its person typed another one since, and was told about that one.
+#[tokio::test]
+async fn a_password_somebody_typed_another_after_is_not_tried_again() {
+    let ana = Invited::new("typed-another");
+    with(&ana.house, |house| house.odd = Odd::Besieged);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    assert!(ana.chooses(&OURS).await.contains(UNSURE));
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    let _ = ana.asked();
+
+    try_again(&ana, &MINE, 1).await;
+
+    assert!(ana.asked().is_empty());
 }

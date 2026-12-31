@@ -1,5 +1,6 @@
 //! What the service answers, and the health check its image runs.
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
@@ -50,6 +51,9 @@ pub(crate) struct Service {
     pub(crate) recording: Mutex<()>,
     /// Each claim whose password was seen to open the account, until that is on record.
     proven: Mutex<Vec<Claim>>,
+    /// How many passwords nobody could be certain of were typed with each invitation, by the hash
+    /// of its secret.
+    turns: Mutex<HashMap<String, u64>>,
 }
 
 impl Service {
@@ -61,6 +65,7 @@ impl Service {
             started: Instant::now(),
             recording: Mutex::new(()),
             proven: Mutex::new(Vec::new()),
+            turns: Mutex::new(HashMap::new()),
         })
     }
 

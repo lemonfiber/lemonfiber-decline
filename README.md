@@ -33,7 +33,8 @@ changes nothing.
   lemonfiber app's own claim goes the same way. The page says that the password is
   set only once it opens the account and the one before it does not. Where that
   cannot be told, it says so, and the invitation stays open. Somebody who then types
-  another password is told which of the two counts.
+  another password is told which of the two counts. The service itself goes on
+  trying for five minutes, with the password in memory alone.
 - **Declining** switches the account off and records that, which lemonfiber tells
   the operator.
 - Whoever opens an address that is not, or no longer, an open invitation gets one
@@ -91,6 +92,10 @@ The design is written up in the specification:
 
 After the clock is set back, the service reads the media server's whole log from that
 moment on at every look, until the clock has caught up.
+
+Where it was not certain that a password was set, and the service stopped or the media server
+stayed silent for those five minutes, wrong passwords go on locking nothing on Jellyfin until
+that person signs in or their invitation is over.
 
 On Emby, a device where somebody signs in with the invitation's old password or one-time code
 at the very moment a new password is set can stay signed in to that account unseen, if somebody

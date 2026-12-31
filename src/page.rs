@@ -66,8 +66,8 @@ pub(crate) fn page(said: &Said<'_>) -> String {
             format!(
                 "<p>First try to sign in as <strong>{}</strong> with the password you just chose, \
                  at the address in your invitation.</p>\n\
-                 <p>If that doesn't work, open your invitation again and choose a password once \
-                 more. If that doesn't help either, ask whoever sent it.</p>",
+                 <p>If that doesn't work, open your invitation again and type the same password \
+                 once more. If that doesn't help either, ask whoever sent it.</p>",
                 escaped(name)
             ),
         ),
