@@ -354,7 +354,7 @@ async fn a_media_server_that_was_silent_is_looked_at_as_often_as_one_that_never_
 
             assert!(looks.len() > 20, "{silent} {long:?}: {looks:?}");
             for pair in looks.windows(2) {
-                let between = pair.iter().rev().copied().reduce(|next, one| next - one);
+                let between = pair.iter().rev().copied().reduce(Duration::saturating_sub);
                 assert_eq!(between, Some(apart), "{silent} {long:?}: {looks:?}");
             }
         }
