@@ -76,6 +76,8 @@ enum Odd {
     Another,
     /// It answers that the account is locked from the moment its password was changed.
     Besieged,
+    /// It goes on listing a session of the account.
+    StaysIn,
 }
 
 type House = Arc<Mutex<Kept>>;
@@ -226,6 +228,14 @@ async fn signs_out(State(house): State<House>) -> StatusCode {
     }
 }
 
+async fn listed(State(house): State<House>) -> Json<Value> {
+    if with(&house, |house| house.odd == Odd::StaysIn) {
+        Json(json!([{"UserId": "known"}]))
+    } else {
+        Json(json!([]))
+    }
+}
+
 fn keeping(house: &House) -> Router {
     Router::new()
         .route(
@@ -237,7 +247,7 @@ fn keeping(house: &House) -> Router {
         .route("/Users/{id}/Password", post(chooses))
         .route("/Users/AuthenticateByName", post(signs_in))
         .route("/Sessions/Logout", post(signs_out))
-        .route("/Sessions", get(|| async { Json(json!([])) }))
+        .route("/Sessions", get(listed))
         .route("/System/ActivityLog/Entries", get(logged))
         .route("/System/Info", get(tells))
         .with_state(house.clone())

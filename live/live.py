@@ -516,16 +516,55 @@ def settling():
     held("the one who signs in gets in", opens("settle-in", words["in"]))
     held("and a sign-in moves one", [server.user(who["in"]).get(date) for date in dates] != at_first["in"], (at_first["in"], [server.user(who["in"]).get(date) for date in dates]))
     if NATIVE == "emby":
-        return None
+        return settling_on_emby(who["tried"], words["tried"], chose["tried"])
+    back = {}
+
+    def looking():
+        while len(back) < 2 and time.time() - chose["away"] < 420:
+            for name in ("away", "tried"):
+                if name not in back and policy(who[name]).get(number, -1) != -1:
+                    back[name] = round(time.time() - chose[name], 1)
+            time.sleep(1)
+
+    watch = threading.Thread(target=looking)
+    watch.start()
     took = until(lambda: policy(who["in"]).get(number) != -1, 30)
     held("once its person is in, an account has its number again", took is not None, took)
     time.sleep(15)
     held("until then wrong passwords lock nothing", all(policy(who[name]).get(number) == -1 for name in ("away", "tried")))
 
     def over():
+        watch.join()
         for name in ("away", "tried"):
-            until(lambda: policy(who[name]).get(number) != -1, 400)
-            held(f"{name}: after five minutes the number is there again, and the password opens it", 290 < time.time() - chose[name] and policy(who[name]).get(number) != -1 and opens(f"settle-{name}", words[name]), round(time.time() - chose[name]))
+            held(f"{name}: five minutes after the choice the number is there again, and the password opens it", 290 < back.get(name, 0) < 340 and opens(f"settle-{name}", words[name]), back.get(name))
+
+    return over
+
+
+def settling_on_emby(who, word, chose):
+    """Emby has no number to raise: a lock is lifted at the next look, for five minutes after the choice, and stands after."""
+    lifted, stood = [], []
+
+    def trying():
+        while time.time() - chose < 420 and not stood:
+            began = time.time()
+            while not policy(who).get("LockedOutDate") and time.time() - began < 30:
+                opens("settle-tried", "wrong")
+            if not policy(who).get("LockedOutDate"):
+                continue
+            locked = time.time()
+            took = until(lambda: not policy(who).get("LockedOutDate"), 40)
+            (stood if took is None else lifted).append((round(locked - chose, 1), took))
+
+    going = threading.Thread(target=trying)
+    going.start()
+
+    def over():
+        going.join()
+        held("within five minutes every lock is lifted within 25 seconds, up to the last", len(lifted) > 5 and all(took <= 25 for _, took in lifted) and 250 < lifted[-1][0], lifted)
+        held("and one that comes later stands for the 40 seconds it was looked at", bool(stood) and 270 < stood[0][0] < 340, stood)
+        server.policy(who, LockedOutDate=0, InvalidLoginAttemptCount=0)
+        held("the chosen password opens it once the lock is off", opens("settle-tried", word))
 
     return over
 

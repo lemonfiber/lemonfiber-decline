@@ -10,9 +10,10 @@ use tower::ServiceExt as _;
 
 use super::super::locking::OWN;
 use super::super::{now, NOWHERE};
-use super::{with, Invited, Odd, INTERIM, MINE, SECRET, SHUT};
+use super::{with, Invited, Odd, INTERIM, MINE, OURS, SECRET, SET, SHUT, UNCHANGED, UNSURE};
 use crate::formats::decline::{File, Table, TokenHash, LEAST};
 use crate::formats::lock::{Lock, Locks, SetAside, Standing};
+use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::{Declining, Waiting};
 use crate::locking::{Short, NOBODY};
 use crate::serving::looking::looked;
@@ -430,4 +431,63 @@ async fn a_hold_that_is_over_is_lifted_while_another_record_cannot_be_written() 
     assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
 
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+}
+
+/// On Emby a session from before can go on being listed. The password is set all the same, and
+/// whoever chose it is told that a device may still be signed in.
+#[tokio::test]
+async fn a_session_that_goes_on_being_listed_is_said_to_whoever_chose() {
+    let ana = Invited::new("not-alone");
+    with(&ana.house, |house| {
+        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+        house.odd = Odd::StaysIn;
+    });
+    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
+    ana.config.write(File::Server, &server.written());
+
+    let said = ana.chooses(&MINE).await;
+
+    assert!(said.contains(SET) && said.contains("signed in to your account before may still be"));
+    assert_eq!(ana.password(), *MINE);
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(true));
+}
+
+/// Once a password may have been set, a second try that reaches no media server says that it is
+/// not certain, and never that nothing changed.
+#[tokio::test]
+async fn a_second_try_at_a_silent_server_does_not_say_that_nothing_changed() {
+    let ana = Invited::new("begun-then-silent");
+    with(&ana.house, |house| house.odd = Odd::SetsAnother);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    with(&ana.house, |house| {
+        house.odd = Odd::Nothing;
+        house.silent_after = 0;
+    });
+
+    let said = ana.chooses(&OURS).await;
+
+    assert!(said.contains(UNSURE) && !said.contains(UNCHANGED));
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(false));
+}
+
+/// The number of wrong passwords is not raised where the one to put back could not be noted: no
+/// password is chosen then, and the invitation stands.
+#[tokio::test]
+async fn a_number_that_cannot_be_noted_is_not_raised_and_no_password_is_chosen() {
+    let ana = Invited::new("number-unkept");
+    let in_the_way = format!("{}.writing", File::Waiting.name());
+    let in_the_way = ana.config.0.join(in_the_way);
+    let _ = std::fs::create_dir(&in_the_way);
+
+    assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
+
+    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+    assert_eq!(ana.password(), INTERIM);
+    assert!(ana.claims().claims.is_empty());
+    let _ = std::fs::remove_dir(&in_the_way);
+    assert!(ana.chooses(&MINE).await.contains(SET));
 }
