@@ -1,11 +1,13 @@
 //! The record of the accounts whose invitation is open, and of every one-time code used.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::decline::File;
 use super::shape::{formatted, read, written};
 use super::{TokenHash, Unreadable};
 use crate::media::normalised;
+use crate::policy::{with, ALLOWED, PROVIDER};
 
 /// The shape of [`Waiting`] this build reads and writes.
 const FORMAT: u32 = 1;
@@ -23,16 +25,14 @@ pub(crate) struct Ended {
     pub(crate) provider: Option<String>,
 }
 
-/// Whether the password that opens an account is one its person set, as the media server's log
-/// says.
+/// Whether the password that opens an account is one its person set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Own {
-    /// Not asked since the code ended.
-    NotAsked,
-    /// Asked after a claim that was cut off, and it is not, or this server never says.
-    NotSaid,
-    /// It is.
+    /// Not seen to be.
+    NotSeen,
+    /// It is: this service saw it open the account and the one before it not to, or a media
+    /// server that undoes no change said that it was set.
     Set,
 }
 
@@ -48,7 +48,7 @@ pub(crate) struct Wait {
     pub(crate) allowed: Option<i64>,
     /// Since when it waits, in seconds since the Unix epoch.
     pub(crate) since: u64,
-    /// Whether wrong passwords are known to lock nothing: written after the account is.
+    /// Whether the account was written so that wrong passwords lock nothing.
     pub(crate) opened: bool,
     /// When somebody was last in it before its code can have been used, in seconds since the
     /// Unix epoch, as the media server says it.
@@ -132,6 +132,36 @@ pub(crate) struct Settling {
     pub(crate) at: u64,
 }
 
+/// What this service wrote to an account, until a later look saw it stand. The media server can
+/// write an account down as it was a moment before, though it said yes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Written {
+    /// The media server's identifier for the account.
+    pub(crate) account: String,
+    /// Each field written, as it was before.
+    was: Map<String, Value>,
+    /// The same, as it was written.
+    now: Map<String, Value>,
+}
+
+impl Written {
+    /// `policy` with each field that is back as it was before written again, or nothing where none
+    /// is. A field that is neither was written by somebody else since, and stays.
+    pub(crate) fn again(&self, policy: &Value) -> Option<Value> {
+        let back = |(field, _): &(&String, &Value)| {
+            self.was.get(*field) == Some(policy.get(*field).unwrap_or(&Value::Null))
+        };
+        let fields: Vec<_> = self.now.iter().filter(back).collect();
+        (!fields.is_empty()).then(|| {
+            fields
+                .into_iter()
+                .fold(policy.clone(), |policy, (field, value)| {
+                    with(policy, [(field.as_str(), value.clone())])
+                })
+        })
+    }
+}
+
 impl Owed {
     /// Whether the account was last known longer before `now` than anything here is kept.
     pub(crate) const fn is_old(&self, now: u64) -> bool {
@@ -163,6 +193,9 @@ pub(crate) struct Waiting {
     /// whether or not that was seen to stand.
     #[serde(default)]
     pub(crate) closing: Vec<Closing>,
+    /// What was written to each account and not seen to stand yet.
+    #[serde(default)]
+    pub(crate) unseen: Vec<Written>,
 }
 
 impl Default for Waiting {
@@ -176,6 +209,7 @@ impl Default for Waiting {
             owed: Vec::new(),
             settling: Vec::new(),
             closing: Vec::new(),
+            unseen: Vec::new(),
         }
     }
 }
@@ -316,9 +350,60 @@ impl Waiting {
         self
     }
 
+    /// These, `account` written as `now` where it was as `was`, in what decides who gets in.
+    #[must_use]
+    pub(crate) fn wrote(mut self, account: &str, (was, now): (&Value, &Value)) -> Self {
+        let id = normalised(account);
+        let place = self.unseen.iter().position(|one| one.account == id);
+        let mut written = place.map_or_else(
+            || Written {
+                account: id,
+                was: Map::new(),
+                now: Map::new(),
+            },
+            |place| self.unseen.remove(place),
+        );
+        for field in [PROVIDER, ALLOWED] {
+            let read = |policy: &Value| policy.get(field).cloned().unwrap_or_default();
+            if read(was) != read(now) {
+                written.was.insert(field.to_owned(), read(was));
+                written.now.insert(field.to_owned(), read(now));
+            }
+        }
+        if !written.now.is_empty() {
+            self.unseen.push(written);
+        }
+        self
+    }
+
+    /// These, with nothing left to see of what was written to `account`.
+    #[must_use]
+    pub(crate) fn seen(mut self, account: &str) -> Self {
+        let id = normalised(account);
+        self.unseen.retain(|one| one.account != id);
+        self
+    }
+
+    /// These, with nothing left to see of what signs `account` in.
+    #[must_use]
+    pub(crate) fn shutting(mut self, account: &str) -> Self {
+        let id = normalised(account);
+        for one in self.unseen.iter_mut().filter(|one| one.account == id) {
+            one.was.remove(PROVIDER);
+            one.now.remove(PROVIDER);
+        }
+        self.unseen.retain(|one| !one.now.is_empty());
+        self
+    }
+
     /// Whether the person who chose a password with the invitation `token` opens is not in yet.
     pub(crate) fn settles(&self, token: &TokenHash) -> bool {
-        self.settling.iter().any(|one| &one.token == token)
+        self.settling_under(token).is_some()
+    }
+
+    /// The person who chose a password with the invitation `token` opens and is not in yet.
+    pub(crate) fn settling_under(&self, token: &TokenHash) -> Option<&Settling> {
+        self.settling.iter().find(|one| &one.token == token)
     }
 
     /// These, with nobody waited for who chose a password with the invitation `token` opens.
@@ -373,8 +458,9 @@ impl Waiting {
         self
     }
 
-    /// These, without each code used, each account closed, and each account read, long before `now` whose account
-    /// waits no more.
+    /// These, without each code used, each account closed, and each account read, long before
+    /// `now` whose account waits no more, and nobody waited for from a moment that is still to come:
+    /// the clock was set back since, and waiting begins anew.
     #[must_use]
     pub(crate) fn pruned(mut self, now: u64) -> Self {
         let kept = &self.kept;
@@ -384,6 +470,9 @@ impl Waiting {
         self.used.retain(|one| needed(one.at, &one.token));
         self.before.retain(|one| needed(one.at, &one.token));
         self.closing.retain(|one| needed(one.at, &one.token));
+        for one in &mut self.settling {
+            one.at = one.at.min(now);
+        }
         self
     }
 

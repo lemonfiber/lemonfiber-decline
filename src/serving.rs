@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
+use crate::formats::claim::Claim;
 use crate::formats::decline::{File, Key, Lapses, Refusals};
 use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::Unreadable;
@@ -47,6 +48,8 @@ pub(crate) struct Service {
     limiter: Mutex<Limiter>,
     started: Instant,
     pub(crate) recording: Mutex<()>,
+    /// Each claim whose password was seen to open the account, until that is on record.
+    proven: Mutex<Vec<Claim>>,
 }
 
 impl Service {
@@ -57,6 +60,7 @@ impl Service {
             limiter: Mutex::new(Limiter::new(limit)),
             started: Instant::now(),
             recording: Mutex::new(()),
+            proven: Mutex::new(Vec::new()),
         })
     }
 

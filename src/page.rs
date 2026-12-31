@@ -44,6 +44,9 @@ pub(crate) enum Said<'a> {
     ChosenNotAlone(String),
     /// That it is not certain whether the password of the account called this was set.
     Unsure(String),
+    /// That the password typed now was not set, and that the one chosen before counts, by whoever
+    /// the account is called after.
+    Earlier(String),
     /// Where the invitation stands, where it is not open.
     Standing(Standing),
     /// That nothing can be told now, whoever asks.
@@ -65,6 +68,16 @@ pub(crate) fn page(said: &Said<'_>) -> String {
                  at the address in your invitation.</p>\n\
                  <p>If that doesn't work, open your invitation again and choose a password once \
                  more. If that doesn't help either, ask whoever sent it.</p>",
+                escaped(name)
+            ),
+        ),
+        Said::Earlier(name) => (
+            "This password was not set",
+            format!(
+                "<p>The password you chose before counts. Sign in as <strong>{}</strong> with \
+                 that one, at the address in your invitation.</p>\n\
+                 <p>If you no longer know it, or if you never chose one, tell whoever sent the \
+                 invitation and ask for a new one.</p>",
                 escaped(name)
             ),
         ),

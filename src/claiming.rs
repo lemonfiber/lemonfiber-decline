@@ -12,7 +12,7 @@
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
-use crate::media::{normalised, By, Server};
+use crate::media::{normalised, Account, By, Server};
 
 mod ending;
 mod proving;
@@ -62,6 +62,8 @@ pub(crate) enum Chosen {
     ClaimedNotAlone,
     /// The invitation was used already.
     Used,
+    /// A password chosen with it before counts, and the one typed now does not open the account.
+    Earlier,
     /// Whether the password was set could not be made certain, and the invitation stays open.
     Unsure {
         /// Whether the media server said that it was, and the one from before was not seen to
@@ -77,7 +79,8 @@ pub(crate) enum Chosen {
 }
 
 /// The password `chosen` at `now` for the account of the open `invitation`, whose password
-/// until now is `interim`, and the claims as they then stand.
+/// until now is `interim`, the claims as they then stand, and whether this service got in to the
+/// account.
 pub(crate) async fn chosen(
     (now, by): (u64, ChosenAt),
     invitation: &Invitation,
@@ -85,19 +88,19 @@ pub(crate) async fn chosen(
     claims: Claims,
     server: &(impl Server + Person),
     recording: &impl Recording,
-) -> (Chosen, Claims) {
+) -> (Chosen, Claims, bool) {
     if claims
         .of(&invitation.token)
         .is_some_and(|claim| claim.finished)
     {
-        return (Chosen::Used, claims);
+        return (Chosen::Used, claims, false);
     }
     if too_short(chosen, least) {
-        return (Chosen::TooShort(least), claims);
+        return (Chosen::TooShort(least), claims, false);
     }
     let name = match claimable(invitation, server).await {
         Ok(name) => name,
-        Err(not) => return (not, claims),
+        Err(not) => return (not, claims, false),
     };
     let claim = Claim {
         token: invitation.token.clone(),
@@ -109,9 +112,13 @@ pub(crate) async fn chosen(
     };
     let begun = claims.clone().with(claim.clone());
     if !recording.record(&begun).await {
-        return (Chosen::Unchanged, claims);
+        return (Chosen::Unchanged, claims, false);
     }
-    match set(&name, invitation, (interim, chosen), server).await {
+    let earlier = claims.of(&invitation.token).is_some();
+    let words = (interim, chosen);
+    let came = set(&name, invitation, words, (server, earlier)).await;
+    let entered = !matches!(came, Set::NotTried | Set::Not(Chosen::NotOpen));
+    let (came, claims) = match came {
         Set::Took => {
             let finished = begun.with(Claim {
                 finished: true,
@@ -121,7 +128,7 @@ pub(crate) async fn chosen(
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
             }
             if ending::ended(&name, invitation, chosen, server).await {
-                return (Chosen::Claimed, finished);
+                return (Chosen::Claimed, finished, true);
             }
             eprintln!(
                 "decline: a password was chosen, and a device signed in with the one before it may \
@@ -130,23 +137,24 @@ pub(crate) async fn chosen(
             (Chosen::ClaimedNotAlone, finished)
         }
         Set::NotKnown { said_yes } => (Chosen::Unsure { said_yes }, begun),
-        Set::Not(Chosen::Used) if claims.of(&invitation.token).is_some() => {
+        Set::Not(Chosen::Earlier) => {
             let finished = begun.clone().with(Claim {
                 finished: true,
                 ..claim
             });
-            taken_back(Chosen::Used, (finished, begun), recording).await
+            taken_back(Chosen::Earlier, (finished, begun), recording).await
         }
         Set::Not(why) => {
             let before = if why == Chosen::Unchanged {
-                claims.without(&invitation.token)
+                claims.undone(&invitation.token)
             } else {
                 claims
             };
             taken_back(why, (before, begun), recording).await
         }
         Set::NotTried => taken_back(Chosen::Unchanged, (claims, begun), recording).await,
-    }
+    };
+    (came, claims, entered)
 }
 
 /// `why` nothing was chosen, and the claims as they stand then, or as they were `begun` where that
@@ -200,25 +208,54 @@ enum Set {
     },
 }
 
-/// `chosen` set in place of `interim` by the person who signs in as `name`.
+/// `chosen` set in place of `interim` by the person who signs in as `name`, `earlier` being
+/// whether one was chosen with the invitation before and nobody saw what became of it.
 async fn set(
     name: &str,
     invitation: &Invitation,
     (interim, chosen): (&str, &str),
-    server: &impl Person,
+    (server, earlier): (&(impl Server + Person), bool),
 ) -> Set {
+    let words = (interim, chosen);
     let signed = match server.sign_in(name, interim).await {
         Ok(Some(signed)) => signed,
-        Ok(None) => return Set::Not(Chosen::Used),
+        Ok(None) => return refused(name, invitation, words, (server, earlier)).await,
         Err(_) => return Set::NotTried,
     };
     if normalised(&signed.account) != normalised(&invitation.account) {
         let _ = server.sign_out(signed).await;
         return Set::Not(Chosen::NotOpen);
     }
-    let said_yes = server.choose(&signed, interim, chosen).await.is_ok();
+    let said = server.choose(&signed, interim, chosen).await;
     let _ = server.sign_out(signed).await;
-    proving::proved(name, invitation, (interim, chosen), (server, said_yes)).await
+    proving::proved(name, invitation, words, (server, said)).await
+}
+
+/// What it comes to that `interim` was refused. Nothing where the account opens to no password at
+/// all, since that says nothing of this one. Where a password was chosen `earlier`, `chosen` is
+/// tried: it may be that one, and otherwise it is said that the earlier one counts.
+async fn refused(
+    name: &str,
+    invitation: &Invitation,
+    words: (&str, &str),
+    (server, earlier): (&(impl Server + Person), bool),
+) -> Set {
+    let read = server.account(&invitation.account).await;
+    let opens = |account: &Account| account.signed_in_by == By::Own && !account.disabled;
+    if !read.is_ok_and(|account| account.as_ref().is_some_and(opens)) {
+        return Set::NotTried;
+    }
+    if !earlier {
+        return Set::Not(Chosen::Used);
+    }
+    match proving::opens(name, words.1, server).await {
+        Some(true) => proving::proved(name, invitation, words, (server, Ok(()))).await,
+        Some(false) => {
+            let _ = server.let_in(&invitation.account).await;
+            Set::Not(Chosen::Earlier)
+        }
+        None => Set::NotTried,
+    }
 }
 
 #[cfg(test)]

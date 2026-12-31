@@ -25,6 +25,8 @@ struct House {
     reading: Mutex<bool>,
     looking: bool,
     writing: Mutex<bool>,
+    /// How many writes it says yes to and puts back what was there before.
+    undoes: Mutex<usize>,
     keeping: Mutex<usize>,
     happened: Mutex<Vec<String>>,
 }
@@ -45,6 +47,7 @@ impl House {
             reading: Mutex::new(true),
             looking: true,
             writing: Mutex::new(true),
+            undoes: Mutex::new(0),
             keeping: Mutex::new(usize::MAX),
             happened: Mutex::new(Vec::new()),
         }
@@ -92,8 +95,17 @@ impl House {
         self.pass_for(now, locks, &Whose::Everybody).await
     }
 
-    /// One pass that may take over the locks of `whose` alone.
+    /// One pass that may take over the locks of `whose` alone, and the next one, which finds what
+    /// that wrote.
     async fn pass_for(&self, now: u64, locks: Locks, whose: &Whose) -> (Locks, Result<(), Short>) {
+        let (locks, ended) = self.once(now, locks, whose).await;
+        if ended.is_err() {
+            return (locks, ended);
+        }
+        self.once(now, locks, whose).await
+    }
+
+    async fn once(&self, now: u64, locks: Locks, whose: &Whose) -> (Locks, Result<(), Short>) {
         let closed = |_: &str, _: u64| Some(false);
         passed(now, locks, self, self, (whose, closed)).await
     }
@@ -149,7 +161,10 @@ impl Locking for House {
             return Err(Not::Answered);
         }
         self.note("written");
-        if let Ok(mut held) = self.account.lock() {
+        let mut undoes = self.undoes.lock().map_err(|_| Not::Answered)?;
+        if *undoes > 0 {
+            *undoes -= 1;
+        } else if let Ok(mut held) = self.account.lock() {
             *held = Some(policy);
         }
         Ok(())
@@ -692,4 +707,25 @@ async fn a_lock_seen_on_an_account_that_was_removed_before_it_was_read_is_gone()
     let (locks, _) = house.pass(FELL + 5, locks).await;
 
     assert_eq!(stands(&locks), [Standing::Gone]);
+}
+
+/// The server says yes to a write and has the account as it was before.
+#[tokio::test]
+async fn a_hold_the_server_undid_is_taken_again_and_lifted_again() {
+    let house = House::locked();
+    if let Ok(mut undoes) = house.undoes.lock() {
+        *undoes = 1;
+    }
+    let (locks, _) = house.pass(FELL + 5, Locks::default()).await;
+    assert_eq!(house.of("IsDisabled"), json!(false));
+    assert_eq!(house.of("AuthenticationProviderId"), json!(NOBODY));
+
+    if let Ok(mut undoes) = house.undoes.lock() {
+        *undoes = 1;
+    }
+    let (locks, _) = house.pass(FELL + HELD_FOR, locks).await;
+    assert_eq!(house.of("AuthenticationProviderId"), json!(OWN));
+    assert_eq!(house.of("LoginAttemptsBeforeLockout"), json!(5));
+    let (locks, _) = house.pass(FELL + HELD_FOR + 10, locks).await;
+    assert_eq!(stands(&locks), [Standing::Lifted]);
 }

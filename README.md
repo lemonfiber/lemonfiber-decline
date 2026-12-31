@@ -32,7 +32,8 @@ changes nothing.
   once, one succeeds and the other reads that the invitation was used. The
   lemonfiber app's own claim goes the same way. The page says that the password is
   set only once it opens the account and the one before it does not. Where that
-  cannot be told, it says so, and the invitation stays open.
+  cannot be told, it says so, and the invitation stays open. Somebody who then types
+  another password is told which of the two counts.
 - **Declining** switches the account off and records that, which lemonfiber tells
   the operator.
 - Whoever opens an address that is not, or no longer, an open invitation gets one
@@ -45,10 +46,12 @@ somebody else's.
 **On its own, every ten seconds,** it does three things:
 
 - It looks whether somebody signed in with a one-time code. If so, the code stops
-  working, and the television it was typed on stays signed in. While an invitation
-  is open, wrong passwords lock nothing, so nobody can keep the invited person out. That goes
-  on after they chose their password until they signed in with it, for five minutes at most.
-  On Emby a lock is lifted within ten seconds in that time.
+  working, and the television it was typed on stays signed in. On Jellyfin wrong passwords
+  lock nothing while an invitation is open, so nobody can keep the invited person out. That
+  goes on after they chose their password until they signed in with it, for five minutes at
+  most. On Emby wrong passwords can lock the account while its invitation is open. The link
+  works all the same, and a one-time code does not until the link is used. After they chose
+  their password a lock is lifted within ten seconds, for those same five minutes.
   When it takes an invitation with a code from lemonfiber, it first reads when
   somebody was last in that account, and any other moment named later is the code
   being used. While the media server does not answer, it takes no such invitation.

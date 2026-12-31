@@ -446,3 +446,23 @@ async fn a_server_that_never_says_whose_password_moved_stands_in_no_refusals_way
         assert_eq!(said, stands);
     }
 }
+
+/// A password was set with it and did not stay, so that the server's log has one moving is no sign
+/// that somebody has the account.
+#[tokio::test]
+async fn an_account_whose_password_did_not_stay_can_be_declined() {
+    let server = Fake {
+        claimed: Ok(true),
+        ..Fake::holding(false, false)
+    };
+    let token = TokenHash::of("token");
+    let on = On {
+        table: &table(),
+        refusals: &Refusals::default(),
+        lapses: &Lapses::default(),
+        claims: &Claims::default().undone(&token),
+        waiting: &Waiting::default(),
+    };
+
+    assert!(declinable(&token, 1_500, &on, &server).await.is_ok());
+}

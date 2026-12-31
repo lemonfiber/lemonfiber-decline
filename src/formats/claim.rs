@@ -43,6 +43,10 @@ pub(crate) struct Claims {
     format: u32,
     /// Every claim made.
     pub(crate) claims: Vec<Claim>,
+    /// Each invitation whose password was set and did not stay, so that the media server may have
+    /// it in its log that one was.
+    #[serde(default)]
+    undone: Vec<TokenHash>,
 }
 
 impl Default for Claims {
@@ -50,6 +54,7 @@ impl Default for Claims {
         Self {
             format: FORMAT,
             claims: Vec::new(),
+            undone: Vec::new(),
         }
     }
 }
@@ -73,6 +78,21 @@ impl Claims {
     pub(crate) fn without(mut self, token: &TokenHash) -> Self {
         self.claims.retain(|one| &one.token != token);
         self
+    }
+
+    /// These, without the claim made with the invitation `token` opens, whose password did not stay.
+    #[must_use]
+    pub(crate) fn undone(self, token: &TokenHash) -> Self {
+        let mut claims = self.without(token);
+        if !claims.was_undone(token) {
+            claims.undone.push(token.clone());
+        }
+        claims
+    }
+
+    /// Whether a password was set with the invitation `token` opens and did not stay.
+    pub(crate) fn was_undone(&self, token: &TokenHash) -> bool {
+        self.undone.contains(token)
     }
 
     /// These as they are written to [`File::Claims`].

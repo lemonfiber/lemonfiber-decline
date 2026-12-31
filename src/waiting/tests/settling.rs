@@ -32,6 +32,7 @@ async fn seven() -> (House, Books, Waiting) {
     house.set(ALLOWED, json!(7));
     let books = Books::offering(false);
     let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let (waiting, _) = house.look(&books, waiting).await;
     let _ = house.happened();
     (house, books.claimed(), chosen(waiting, Some(NOW)))
 }
@@ -92,6 +93,7 @@ async fn a_chosen_password_opens_an_account_whose_code_ended_at_once() {
     let (waiting, _) = house.look(&claimed, chosen(waiting, Some(1_400))).await;
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
     assert_eq!(house.field(ALLOWED), Some(json!(ANY_NUMBER)));
+    let (waiting, _) = house.look(&claimed, waiting).await;
     let _ = house.happened();
     let (waiting, _) = house.look(&claimed, waiting).await;
     assert!(house.happened().is_empty());
@@ -184,4 +186,21 @@ async fn nobody_is_waited_for_on_an_account_that_is_gone() {
     put(&house.noting, 0);
     let (after, ended) = house.look(&claimed, waiting.clone()).await;
     assert_eq!((after, ended), (waiting, Err(Short::Unkept)));
+}
+
+/// The password was chosen while the clock ran a month ahead. From the look that finds it set back,
+/// its person is waited for as long as anybody.
+#[tokio::test]
+async fn a_clock_that_was_set_back_leaves_no_account_without_a_number() {
+    const AHEAD: u64 = 30 * 24 * 60 * 60;
+    let (house, claimed, mut waiting) = seven().await;
+    for one in &mut waiting.settling {
+        one.at = NOW + AHEAD;
+    }
+
+    let (waiting, _) = house.look(&claimed, waiting).await;
+    assert_eq!(house.field(ALLOWED), Some(json!(ANY_NUMBER)));
+    let _ = house.look_later(FIVE_MINUTES, &claimed, waiting).await;
+
+    assert_eq!(house.field(ALLOWED), Some(json!(7)));
 }

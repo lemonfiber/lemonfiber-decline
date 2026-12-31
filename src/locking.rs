@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
-use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
+use crate::formats::lock::{Lock, Locks, Seen, SetAside, Standing, Untold};
 use crate::formats::server::Whose;
 use crate::formats::waiting::Waiting;
 use crate::media::{normalised, Account, By, Server, Silent};
@@ -78,6 +78,12 @@ pub(crate) trait Locking {
 
     /// Every account no password opens.
     async fn shut(&self) -> Result<Vec<Account>, Not>;
+
+    /// Whether no password is to open the account `id` whatever is written to it, so that one that
+    /// was lifted is shut all the same.
+    fn stays_shut(&self, _id: &str) -> bool {
+        false
+    }
 
     /// Write `policy` back for the account `id`.
     async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not>;
@@ -276,8 +282,18 @@ async fn keep_or(before: Locks, after: Locks, keeping: &impl Keeping) -> Passed 
     }
 }
 
+/// What a lock that stands as `standing` set aside of its account.
+const fn set_aside(standing: &Standing) -> Option<&SetAside> {
+    match standing {
+        Standing::Taking(aside) | Standing::Held(aside) | Standing::Away(aside) => Some(aside),
+        _ => None,
+    }
+}
+
 /// The unfinished `lock` carried on by one step from what was `read` of its account and
-/// whether that was closed: recorded as about to be held before it is.
+/// whether that was closed: recorded as about to be held before it is. What was written is not
+/// recorded as done, since the server can put back what was there before: a later pass that finds
+/// it standing does, and one that does not writes it again.
 async fn stepped(
     now: u64,
     locks: Locks,
@@ -292,7 +308,13 @@ async fn stepped(
     let account = account.filter(|account| answers_for(account, &lock.account));
     let (standing, policy) = carried_on(now, lock, account.as_ref(), closed);
     let mut locks = locks;
-    if let (Standing::Held(aside), Some(_)) = (&standing, &policy) {
+    let unseen = policy.is_some() && !server.stays_shut(&lock.account);
+    let standing = match (&standing, set_aside(&lock.standing)) {
+        (Standing::Held(aside), _) if policy.is_some() => Standing::Taking(aside.clone()),
+        (_, Some(aside)) if unseen => Standing::Held(aside.clone()),
+        _ => standing.clone(),
+    };
+    if let (Standing::Taking(aside), Some(_)) = (&standing, &policy) {
         let taking = Standing::Taking(aside.clone());
         let before = locks.clone();
         let ended;
@@ -461,8 +483,12 @@ impl<S: Locking> Locking for Beneath<'_, S> {
         Ok(shut)
     }
 
+    fn stays_shut(&self, id: &str) -> bool {
+        self.waiting.ended(id).is_some()
+    }
+
     async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
-        let policy = if self.waiting.ended(id).is_some() {
+        let policy = if self.stays_shut(id) {
             with(
                 policy,
                 [(PROVIDER, NOBODY.into()), (ALLOWED, ANY_NUMBER.into())],

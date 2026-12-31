@@ -10,6 +10,8 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use super::Person;
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
@@ -19,6 +21,9 @@ const PASSWORDS: usize = 10;
 
 /// How long after one look the next one is.
 const APART: Duration = Duration::from_millis(500);
+
+/// How long after the first look no other one is begun.
+const AT_MOST: Duration = Duration::from_secs(45);
 
 /// Whether no session from before `chosen` was set is left on the account of `invitation`, which
 /// signs in as `name`: nothing was listed, the password was set once more, and nothing is listed
@@ -33,8 +38,12 @@ pub(super) async fn ended(
         return true;
     }
     let account = &invitation.account;
+    let until = Instant::now() + AT_MOST;
     let mut after_nothing = false;
     for _ in 1..PASSWORDS {
+        if Instant::now() >= until {
+            return false;
+        }
         let Ok(nothing) = none_listed(account, server).await else {
             return false;
         };

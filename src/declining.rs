@@ -108,6 +108,7 @@ pub(crate) async fn declinable<'a>(
         .await
     {
         Ok(false) => Ok((invitation, account)),
+        Ok(true) if on.claims.was_undone(token) => Ok((invitation, account)),
         Err(Not::Given) if !server.logs_by_account() => match on.claims.of(token) {
             Some(_) => Err(Standing::Accepted),
             None => Ok((invitation, account)),

@@ -9,7 +9,7 @@ fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
         since: 1_000,
         opened: true,
         last_in: None,
-        own: Own::NotAsked,
+        own: Own::NotSeen,
         ended: ended.map(|at| Ended {
             used: Some(at),
             provider: Some("own".to_owned()),

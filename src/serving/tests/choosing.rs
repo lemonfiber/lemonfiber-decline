@@ -1,6 +1,7 @@
 //! Choosing a password with a personal link, on a media server that keeps passwords.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -28,10 +29,12 @@ use crate::locking::NOBODY;
 
 mod finishing;
 mod handing;
+mod unlucky;
 
 const SECRET: &str = "the-secret-of-the-link";
 const INTERIM: &str = "bcdfghjkmn";
 const SET: &str = "<h1>Your password is set";
+const EARLIER: &str = "The password you chose before counts.";
 const UNSURE: &str = "It is not certain that your password is set";
 const SHUT: &str = "This invitation is no longer open";
 const UNCHANGED: &str = "Your password was not changed.";
@@ -57,6 +60,12 @@ struct Kept {
     odd: Odd,
     /// How many wrong passwords the account allowed at each wrong one.
     wrong: Vec<Value>,
+    /// Whether its log has the account's password moving once it did.
+    logs: bool,
+    /// Where a directory is put in the way of a record once the password changed.
+    in_the_way: Option<PathBuf>,
+    /// How many sign-outs are left until it has the account shut again, none where it never does.
+    shuts_after: Option<usize>,
 }
 
 /// What a media server does that it should not, or seldom does.
@@ -78,6 +87,12 @@ enum Odd {
     Besieged,
     /// It goes on listing a session of the account.
     StaysIn,
+    /// It lets no account be written.
+    RefusesWrites,
+    /// It signs nobody in, while somebody gets in to the account all the same.
+    SignsInAnother,
+    /// It answers what it tells only the holder of a key with an error of its own.
+    Errs,
 }
 
 type House = Arc<Mutex<Kept>>;
@@ -143,7 +158,14 @@ async fn logged(State(house): State<House>) -> Json<Value> {
     if with(&house, |house| house.odd == Odd::Forgets) {
         Json(json!({"TotalRecordCount": 0, "Items": []}))
     } else {
-        super::log(Vec::new())
+        let moved = with(&house, |house| house.logs && house.password != INTERIM);
+        let entry = json!({
+            "Id": 7,
+            "Type": "UserPasswordChanged",
+            "UserId": "known",
+            "Date": crate::media::iso(now()),
+        });
+        super::log(if moved { vec![entry] } else { Vec::new() })
     }
 }
 
@@ -151,12 +173,19 @@ async fn written(State(house): State<House>, Json(policy): Json<Value>) -> Statu
     if !answers(&house, "policy") {
         return SILENT;
     }
+    if with(&house, |house| house.odd == Odd::RefusesWrites) {
+        return StatusCode::FORBIDDEN;
+    }
     with(&house, |house| house.policy = policy);
     StatusCode::NO_CONTENT
 }
 
 async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (StatusCode, Json<Value>) {
     if !answers(&house, "sign in") {
+        return (SILENT, Json(Value::Null));
+    }
+    if with(&house, |house| house.odd == Odd::SignsInAnother) {
+        with(&house, |house| house.signed_in = Some(now() + 5));
         return (SILENT, Json(Value::Null));
     }
     if with(&house, |house| {
@@ -181,6 +210,9 @@ async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (Status
 async fn tells(State(house): State<House>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
     if !answers(&house, "tell") {
         return (SILENT, Json(Value::Null));
+    }
+    if with(&house, |house| house.odd == Odd::Errs) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(Value::Null));
     }
     let held = headers
         .get("authorization")
@@ -215,12 +247,23 @@ async fn chooses(
     with(&house, |house| {
         if words.get("CurrentPw") == Some(&json!(house.password)) {
             chosen.unwrap_or_default().clone_into(&mut house.password);
+            if let Some(place) = &house.in_the_way {
+                let _ = std::fs::create_dir(place);
+            }
         }
     });
     StatusCode::NO_CONTENT
 }
 
 async fn signs_out(State(house): State<House>) -> StatusCode {
+    with(&house, |house| {
+        house.shuts_after = house.shuts_after.and_then(|left| left.checked_sub(1));
+        if house.shuts_after == Some(0) {
+            if let Some(policy) = house.policy.as_object_mut() {
+                policy.insert("AuthenticationProviderId".to_owned(), json!(NOBODY));
+            }
+        }
+    });
     if answers(&house, "sign out") {
         StatusCode::NO_CONTENT
     } else {
@@ -307,6 +350,9 @@ impl Invited {
             opens: "known",
             odd: Odd::Nothing,
             wrong: Vec::new(),
+            logs: false,
+            in_the_way: None,
+            shuts_after: None,
         }));
         let server = served(&config, keeping(&house));
         let limit = Limit {
@@ -641,8 +687,7 @@ async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsa
         } else {
             assert!(said.contains(UNSURE), "{silent_after} {said}");
             let again = ana.chooses(&MINE).await;
-            let expected = if took { "used already" } else { SET };
-            assert!(again.contains(expected), "{silent_after} {again}");
+            assert!(again.contains(SET), "{silent_after} {again}");
         }
     }
 }
@@ -769,7 +814,7 @@ async fn on_emby_wrong_passwords_that_never_stop_shut_nobody_out_of_what_they_ch
     assert_eq!(ana.policy("LockedOutDate"), json!(0));
 
     with(&ana.house, |house| house.odd = Odd::Nothing);
-    assert!(ana.chooses(&OURS).await.contains("used already"));
+    assert!(ana.chooses(&OURS).await.contains(EARLIER));
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
@@ -786,6 +831,10 @@ async fn it_says_whether_the_media_server_answers_and_takes_its_key() {
     ana.config.write(File::Key, "another-key\n");
     assert_eq!(reaches().await, Some(Reaching::Refused));
     assert_eq!(ana.asked(), ["tell", "tell"]);
+    with(&ana.house, |house| house.odd = Odd::Errs);
+    assert_eq!(reaches().await, Some(Reaching::Silent));
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    let _ = ana.asked();
 
     with(&ana.house, |house| house.silent_after = 0);
     assert_eq!(reaches().await, Some(Reaching::Silent));

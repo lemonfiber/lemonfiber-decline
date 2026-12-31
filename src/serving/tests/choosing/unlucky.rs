@@ -1,0 +1,175 @@
+//! What stands after a password was chosen at an unlucky moment.
+
+use serde_json::json;
+
+use super::super::locking::OWN;
+use super::super::now;
+use super::{with, Invited, Odd, INTERIM, MINE, SECRET, SET, UNCHANGED, UNSURE};
+use crate::formats::decline::{File, TokenHash};
+use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::waiting::{Declining, Waiting};
+use crate::locking::{Short, NOBODY};
+use crate::serving::looking::looked;
+
+const NUMBER: &str = "LoginAttemptsBeforeLockout";
+
+fn finished(ana: &Invited) -> Option<bool> {
+    let claims = ana.claims();
+    claims.of(&TokenHash::of(SECRET)).map(|one| one.finished)
+}
+
+/// The password proved itself and the disk was full just then. On Emby nothing else tells that it
+/// did, and the account is not shut for it.
+#[tokio::test]
+async fn a_password_said_to_be_set_opens_the_account_though_that_could_not_be_recorded() {
+    let ana = Invited::by("unrecorded", true);
+    let place = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Claims.name()));
+    with(&ana.house, |house| {
+        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+        house.in_the_way = Some(place.clone());
+    });
+    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
+    ana.config.write(File::Server, &server.written());
+
+    assert!(ana.chooses(&MINE).await.contains(SET));
+    assert_eq!(finished(&ana), Some(false));
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+    assert_eq!(ana.policy("LockedOutDate"), json!(0));
+
+    let _ = std::fs::remove_dir(&place);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(finished(&ana), Some(true));
+    assert_eq!(ana.policy("LockedOutDate"), json!(0));
+}
+
+/// The change took and the server fell silent before that was seen. While the invitation is open
+/// wrong passwords lock nothing, and once its person is in they do again.
+#[tokio::test]
+async fn whoever_gets_in_after_nobody_could_be_certain_is_guarded_again() {
+    let mut met = 0;
+    for silent_after in 0..20 {
+        let ana = Invited::new(&format!("in-after-all-{silent_after}"));
+        with(&ana.house, |house| {
+            house.silent_after = silent_after;
+            house.logs = true;
+        });
+        let said = ana.chooses(&MINE).await;
+        with(&ana.house, |house| house.silent_after = usize::MAX);
+        if !said.contains(UNSURE) || ana.password() != *MINE {
+            continue;
+        }
+        met += 1;
+
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+        assert_eq!(looked(&ana.service, now() + 1_000).await, Ok(()));
+        assert_eq!(ana.policy(NUMBER), json!(-1), "{silent_after}");
+        assert_eq!(finished(&ana), Some(false), "{silent_after}");
+
+        with(&ana.house, |house| house.signed_in = Some(now() + 30));
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+        assert_eq!(ana.policy(NUMBER), json!(5), "{silent_after}");
+        assert_eq!(finished(&ana), Some(true), "{silent_after}");
+    }
+    assert!(met > 0);
+}
+
+/// Somebody in an account whose password never moved is a device that was signed in before.
+#[tokio::test]
+async fn somebody_who_was_in_before_finishes_no_claim() {
+    let ana = Invited::new("in-before");
+    with(&ana.house, |house| house.odd = Odd::SetsAnother);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    with(&ana.house, |house| house.signed_in = Some(now() + 30));
+
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(finished(&ana), Some(false));
+    assert_eq!(ana.policy(NUMBER), json!(-1));
+}
+
+/// Whoever runs the server set a stricter number while the invitation was open.
+#[tokio::test]
+async fn a_number_set_while_the_invitation_was_open_is_the_one_that_comes_back() {
+    let ana = Invited::new("stricter");
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert(NUMBER.to_owned(), json!(3));
+        }
+    });
+
+    assert!(ana.chooses(&MINE).await.contains(SET));
+    with(&ana.house, |house| house.signed_in = Some(now() + 30));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(ana.policy(NUMBER), json!(3));
+}
+
+/// The media server did not take the write that lets wrong passwords lock nothing, so a later look
+/// makes it.
+#[tokio::test]
+async fn an_account_a_try_could_not_open_is_opened_by_a_later_look() {
+    let ana = Invited::new("unwidened");
+    with(&ana.house, |house| house.odd = Odd::RefusesWrites);
+    assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
+    assert_eq!(ana.policy(NUMBER), json!(5));
+
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(ana.policy(NUMBER), json!(-1));
+    assert_eq!(ana.password(), INTERIM);
+}
+
+/// This service never got in, so whoever was in the account in those seconds used the code.
+#[tokio::test]
+async fn a_code_used_while_a_try_got_nowhere_is_ended() {
+    let ana = Invited::by("used-meanwhile", true);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    with(&ana.house, |house| house.odd = Odd::SignsInAnother);
+
+    assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+}
+
+/// Its account is an administrator's by now, which is never switched off, so it can be signed in to
+/// and nothing says that it cannot.
+#[tokio::test]
+async fn a_decline_of_an_administrators_account_is_not_said_to_be_done() {
+    let ana = Invited::new("declined-administrator");
+    let waiting = Waiting::default().declining(Declining {
+        token: TokenHash::of(SECRET),
+        account: "known".to_owned(),
+        at: ana.issued,
+    });
+    ana.config.write(File::Waiting, &waiting.written());
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert("IsAdministrator".to_owned(), json!(true));
+        }
+    });
+
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert!(!ana.config.read(File::Refusals).contains("known"));
+    let waiting = Waiting::read(&ana.config.read(File::Waiting)).unwrap_or_default();
+    assert!(waiting.is_declining(&TokenHash::of(SECRET)));
+}
+
+/// The media server said yes to opening the account again, and shut it once more right after the
+/// chosen password had proved itself.
+#[tokio::test]
+async fn an_account_shut_again_right_after_its_password_was_chosen_is_opened_again() {
+    let ana = Invited::with_a_code_used("shut-again", now()).await;
+    with(&ana.house, |house| house.shuts_after = Some(3));
+
+    assert!(ana.chooses(&MINE).await.contains(SET));
+
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+}

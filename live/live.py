@@ -490,6 +490,17 @@ def waking():
             own = server.signed(name, word, "choosing")[1]
             woken(devices, 0.03, lambda: server.call(f"/Users/{who}/Password", "POST", {"CurrentPw": word, "NewPw": chosen}, token=own, device="choosing"))
         undone["key" if number % 2 else "person"] += opens(name, word)
+    if NATIVE == "jellyfin":
+        numbers = []
+        for number in range(10):
+            who = server.made(name := f"policy{number}", word := fresh())
+            numbers.append((who, with_devices(name, word)))
+        time.sleep(75)
+        back = 0
+        for who, devices in numbers:
+            woken(devices, 0.03, lambda: server.policy(who, LoginAttemptsBeforeLockout=9))
+            back += policy(who).get("LoginAttemptsBeforeLockout") != 9
+        seen("a number of wrong passwords, written 10 times by a key, that devices that woke put back", back)
     seen("the old password opened after, of 10 changes by a key and 10 by the person", undone)
     if NATIVE == "jellyfin":
         held("the devices of this case do undo a change that nobody looks after", sum(undone.values()) > 0, undone)
@@ -563,6 +574,8 @@ def settling_on_emby(who, word, chose):
         going.join()
         held("within five minutes every lock is lifted within 25 seconds, up to the last", len(lifted) > 5 and all(took <= 25 for _, took in lifted) and 250 < lifted[-1][0], lifted)
         held("and one that comes later stands for the 40 seconds it was looked at", bool(stood) and 270 < stood[0][0] < 340, stood)
+        locked = [server.signed("settle-tried", one)[0] for one in (word, "wrong")]
+        held("a locked account answers its own password as it does a wrong one, and never that it is wrong", locked == [403, 403], locked)
         server.policy(who, LockedOutDate=0, InvalidLoginAttemptCount=0)
         held("the chosen password opens it once the lock is off", opens("settle-tried", word))
 

@@ -1,6 +1,11 @@
 //! What is done where the media server says that a password was set and the old one is back.
 
-use super::{finished, put, Change, Chosen, Claims, House, CHOSEN, INTERIM};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::{finished, put, Change, Chosen, Claims, House, TokenHash, CHOSEN, INTERIM};
 
 fn changes(house: &House) -> usize {
     let happened = house.happened();
@@ -109,4 +114,65 @@ async fn an_account_locked_at_every_look_is_not_certain_and_the_servers_yes_is_k
 
     assert_eq!(came, Chosen::Unsure { said_yes: true });
     assert_eq!(finished(&claims), Some(false));
+}
+
+/// The media server may have it in its log that the password moved, and it did not.
+#[tokio::test(start_paused = true)]
+async fn a_password_that_did_not_stay_is_kept_on_record_as_such() {
+    let house = House::invited();
+    put(&house.undone, usize::MAX);
+    let (_, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+    assert!(claims.was_undone(&TokenHash::of("secret")));
+
+    let silent = House::invited();
+    put(&silent.gone, true);
+    let (_, claims) = silent.choose_one(&CHOSEN, Claims::default()).await;
+    assert!(!claims.was_undone(&TokenHash::of("secret")));
+}
+
+/// Nobody could be certain of the first try, which took. Typed again, the same one proves itself.
+#[tokio::test(start_paused = true)]
+async fn the_password_that_took_is_said_to_be_set_when_it_is_typed_again() {
+    let house = House {
+        besieged: true,
+        ..House::invited()
+    };
+    let (_, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+    let house = House {
+        password: Mutex::new(house.password()),
+        ..House::invited()
+    };
+
+    let (came, claims) = house.choose_one(&CHOSEN, claims).await;
+
+    assert_eq!((came, finished(&claims)), (Chosen::Claimed, Some(true)));
+    assert_eq!(changes(&house), 0);
+}
+
+/// No password opens the account just then, so that the old one is refused says nothing of it.
+#[tokio::test(start_paused = true)]
+async fn an_account_no_password_opens_just_then_was_not_used() {
+    let house = House::invited();
+    put(&house.password, "somebody was first".to_owned());
+    put(&house.opens_for, 1);
+
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!((came, finished(&claims)), (Chosen::Unchanged, None));
+}
+
+/// The page waits for what is said, so no look begins once that has taken long.
+#[tokio::test(start_paused = true)]
+async fn a_slow_server_is_not_looked_at_for_longer_than_whoever_chose_waits() {
+    let house = House {
+        besieged: true,
+        slow: Duration::from_secs(10),
+        ..House::invited()
+    };
+    let began = Instant::now();
+
+    let (came, _) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!(came, Chosen::Unsure { said_yes: true });
+    assert!(began.elapsed() < Duration::from_secs(80));
 }

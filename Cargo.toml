@@ -22,10 +22,10 @@ hyper-util = { version = "0.1", features = ["http1", "server", "server-graceful"
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 # The contract it speaks and the kit that serves it, from the core at the commit the
 # train releases this build with (ADR-0033).
-lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09" }
-lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09" }
-lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09" }
-lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09" }
+lemonfiber-adapter-kit = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0" }
+lemonfiber-contract = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0" }
+lemonfiber-ports = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0" }
+lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0" }
 ring = "0.17"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query"] }
 serde = { version = "1", features = ["derive"] }
@@ -37,8 +37,8 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "si
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09", features = ["test-support"] }
-lemonfiber-plugin = { git = "https://github.com/lemonfiber/lemonfiber", rev = "701446615371ff2df9b93df15f292558a0375f09" }
+lemonfiber-pinned = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0", features = ["test-support"] }
+lemonfiber-plugin = { git = "https://github.com/lemonfiber/lemonfiber", rev = "b046a33946df9566d35d621ecfc85f141a1d9fb0" }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 toml = "1"
 

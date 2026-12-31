@@ -7,8 +7,11 @@
 
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use super::{Chosen, Person, Set};
 use crate::formats::decline::Invitation;
+use crate::locking::Not;
 
 /// How many times in a row it has to prove right.
 const PROOFS: usize = 2;
@@ -19,46 +22,53 @@ const LOOKS: usize = 8;
 /// How long before each look.
 const APART: Duration = Duration::from_millis(500);
 
+/// How long it is looked at before the look that is the last.
+pub(super) const AT_MOST: Duration = Duration::from_secs(45);
+
 /// What came of setting `chosen` in place of `interim` on the account of `invitation`, which signs
 /// in as `name`. Where the old one opens it still, the new one is set again.
 ///
 /// To offer the old one is a wrong password at the server, which counts it. Where that has the
-/// server lock the account, it is let in again after the last look. `said_yes` is whether the
-/// server answered that the new one was set.
+/// server lock the account, it is let in again after the last look. `said` is what the server
+/// answered to setting the new one.
 pub(super) async fn proved(
     name: &str,
     invitation: &Invitation,
     words: (&str, &str),
-    (server, said_yes): (&impl Person, bool),
+    (server, said): (&impl Person, Result<(), Not>),
 ) -> Set {
-    let came = looked(name, &invitation.account, words, (server, said_yes)).await;
+    let came = looked(name, &invitation.account, words, (server, said)).await;
     let _ = server.let_in(&invitation.account).await;
     came
 }
 
-/// What the looks tell.
+/// What the looks tell. That nothing changed is not said where a change got no answer: it may
+/// still come.
 async fn looked(
     name: &str,
     account: &str,
     (interim, chosen): (&str, &str),
-    (server, mut said_yes): (&impl Person, bool),
+    (server, said): (&impl Person, Result<(), Not>),
 ) -> Set {
+    let until = Instant::now() + AT_MOST;
+    let (mut said_yes, mut lost) = (said.is_ok(), said == Err(Not::Answered));
     let mut proofs = 0;
     for left in (0..LOOKS).rev() {
         tokio::time::sleep(APART).await;
+        let last = left == 0 || Instant::now() >= until;
         match server.sign_in(name, interim).await {
             Ok(Some(signed)) => {
                 proofs = 0;
-                said_yes = left > 0 && server.choose(&signed, interim, chosen).await.is_ok();
-                let _ = server.sign_out(signed).await;
-                if left == 0 {
-                    return if opens(name, chosen, server).await == Some(false) {
-                        Set::Not(Chosen::Unchanged)
-                    } else {
-                        Set::NotKnown { said_yes }
-                    };
+                said_yes = false;
+                if !last {
+                    let said = server.choose(&signed, interim, chosen).await;
+                    said_yes = said.is_ok();
+                    lost = said == Err(Not::Answered) || (lost && !said_yes);
                 }
-                continue;
+                let _ = server.sign_out(signed).await;
+                if last && !lost && opens(name, chosen, server).await == Some(false) {
+                    return Set::Not(Chosen::Unchanged);
+                }
             }
             Ok(None) if opens(name, chosen, server).await == Some(true) => proofs += 1,
             Ok(None) | Err(_) => {
@@ -69,12 +79,15 @@ async fn looked(
         if proofs == PROOFS {
             return Set::Took;
         }
+        if last {
+            break;
+        }
     }
     Set::NotKnown { said_yes }
 }
 
 /// Whether `password` opens the account that signs in as `name`, where the server says.
-async fn opens(name: &str, password: &str, server: &impl Person) -> Option<bool> {
+pub(super) async fn opens(name: &str, password: &str, server: &impl Person) -> Option<bool> {
     let signed = server.sign_in(name, password).await.ok()?;
     let opened = signed.is_some();
     if let Some(signed) = signed {

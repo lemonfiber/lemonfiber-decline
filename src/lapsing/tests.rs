@@ -532,7 +532,7 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
         since: 1_000,
         opened: true,
         last_in: None,
-        own: Own::NotAsked,
+        own: Own::NotSeen,
         ended: Some(Ended {
             used: Some(1_500),
             provider: None,
@@ -634,4 +634,33 @@ async fn an_account_is_not_written_where_that_cannot_be_noted() {
 
     assert_eq!(passes(&server, &Waiting::default()).await, None);
     assert!(server.written().is_empty());
+}
+
+/// The password that was set with it did not stay, so that the server's log has one moving is no
+/// claim: the account is switched off as any other.
+#[tokio::test]
+async fn an_account_whose_password_did_not_stay_is_taken_back_whatever_the_log_says() {
+    let mut server = Fake::untouched();
+    server.claimed = Ok(true);
+    let table = table();
+    let token = TokenHash::of("token");
+    let (refusals, waiting) = (Refusals::default(), Waiting::default());
+    let claims = Claims::default().undone(&token);
+
+    let lapses = swept(
+        2_000,
+        &table,
+        taken_up(&refusals, &claims, &waiting),
+        Lapses::default(),
+        (&server, &server),
+        || {
+            let fresh = Some(table.clone());
+            async move { fresh }
+        },
+        Taking::Whole,
+    )
+    .await;
+
+    let outcome = lapses.of(&token).map(|lapse| lapse.outcome);
+    assert_eq!(outcome, Some(Outcome::SwitchedOff));
 }

@@ -123,15 +123,18 @@ pub(super) async fn finished(
 }
 
 /// Whether the account `id` is seen to be off on `server`, switched off where it was on. One the
-/// server holds no more is, and an administrator's is left as it is.
+/// server holds no more is. An administrator's is left as it is, and is not off for that.
 async fn off(id: &str, server: &MediaServer) -> Result<bool, Short> {
     let account = match server.account_of(id).await {
         Ok(account) => account,
         Err(not) => return Short::of(not).map_or(Ok(false), Err),
     };
-    let Some(account) = account.filter(|one| !one.administrator && !one.disabled) else {
+    let Some(account) = account.filter(|one| !one.disabled) else {
         return Ok(true);
     };
+    if account.administrator {
+        return Ok(false);
+    }
     if account.id.as_deref().map(normalised) != Some(normalised(id)) {
         return Ok(false);
     }

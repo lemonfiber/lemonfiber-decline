@@ -1,4 +1,5 @@
 use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -25,6 +26,8 @@ enum Change {
     MadeThenShut,
     MadeUnanswered,
     Refused,
+    /// It is not made, and no answer comes.
+    Lost,
     RefusedThenGone,
     Garbled,
 }
@@ -53,6 +56,10 @@ struct House {
     both: bool,
     /// Whether somebody's wrong passwords keep the account locked from the change on.
     besieged: bool,
+    /// How long the server takes over each sign-in.
+    slow: Duration,
+    /// How many times the account can be read until no password opens it.
+    opens_for: Mutex<usize>,
     happened: Mutex<Vec<String>>,
 }
 
@@ -81,6 +88,8 @@ impl House {
             patience: Mutex::new(usize::MAX),
             both: false,
             besieged: false,
+            slow: Duration::ZERO,
+            opens_for: Mutex::new(usize::MAX),
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -114,7 +123,7 @@ impl House {
     }
 
     async fn choose_one(&self, password: &str, claims: Claims) -> (Chosen, Claims) {
-        chosen(
+        let (came, claims, _) = chosen(
             (1_500, ChosenAt::Page),
             &invitation(),
             (INTERIM.as_str(), password, 12),
@@ -122,7 +131,8 @@ impl House {
             self,
             self,
         )
-        .await
+        .await;
+        (came, claims)
     }
 }
 
@@ -151,7 +161,16 @@ impl Server for House {
     }
 
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+        let mut left = self.opens_for.lock().map_err(|_| Silent)?;
+        let shut = *left == 0;
+        *left = left.saturating_sub(1);
+        let mut read = self.account.clone();
+        if let Ok(Some(account)) = read.as_mut() {
+            if shut {
+                account.signed_in_by = By::Nobody;
+            }
+        }
+        read
     }
 
     async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
@@ -175,6 +194,7 @@ impl Person for House {
             return Err(Not::Answered);
         }
         self.note("signed in");
+        tokio::time::sleep(self.slow).await;
         if let Ok(mut late) = self.late.lock() {
             if *late == 1 {
                 put(&self.password, String::clone(&INTERIM));
@@ -211,7 +231,7 @@ impl Person for House {
             }
             Change::RefusedThenGone => put(&self.gone, true),
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
-            Change::Refused => {}
+            Change::Refused | Change::Lost => {}
         }
         if let Ok(mut undone) = self.undone.lock() {
             if *undone > 0 {
@@ -226,6 +246,8 @@ impl Person for House {
         };
         if made {
             Ok(())
+        } else if self.change == Change::Refused {
+            Err(Not::Given)
         } else {
             Err(Not::Answered)
         }
@@ -327,12 +349,13 @@ async fn a_second_claim_is_used_already_and_asks_the_media_server_nothing() {
 }
 
 /// Whether the first one took is not known, so the invitation is good for another: it works where
-/// the password from before opens the account still, and says that it was used where it does not.
+/// the password from before opens the account still, and says that the first one counts where it
+/// does not.
 #[tokio::test(start_paused = true)]
 async fn after_one_nobody_can_be_certain_of_the_invitation_is_good_for_another() {
     for (stands, came, whole) in [
         (INTERIM.clone(), Chosen::Claimed, Some(true)),
-        (CHOSEN.clone(), Chosen::Used, Some(true)),
+        (CHOSEN.clone(), Chosen::Earlier, Some(true)),
     ] {
         let mut house = House {
             change: Change::RefusedThenGone,
@@ -472,6 +495,12 @@ async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
             CHOSEN.as_str(),
         ),
         (Change::Refused, Chosen::Unchanged, None, INTERIM.as_str()),
+        (
+            Change::Lost,
+            Chosen::Unsure { said_yes: false },
+            Some(false),
+            INTERIM.as_str(),
+        ),
         (
             Change::RefusedThenGone,
             Chosen::Unsure { said_yes: false },

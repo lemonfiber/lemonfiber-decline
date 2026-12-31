@@ -12,11 +12,12 @@ use crate::formats::server::Dialect;
 use crate::formats::waiting::{Before, Waiting};
 use crate::formats::TokenHash;
 use crate::locking::{Entry, Locking, Not, Short, NOBODY};
-use crate::media::{Account, By, Server, Silent};
+use crate::media::{Account, By};
 use crate::policy::{ALLOWED, ANY_NUMBER, DISABLED, PROVIDER};
 
 mod numbers;
 mod settling;
+mod standing;
 
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 const ISSUED: u64 = 1_000;
@@ -28,8 +29,8 @@ struct House {
     policy: Mutex<Option<Value>>,
     administrator: bool,
     last_in: Option<u64>,
-    moved: Result<bool, Not>,
-    asked: Mutex<usize>,
+    /// How many writes it says yes to and puts back what was there before.
+    undoes: Mutex<usize>,
     reading: Mutex<Result<(), Not>>,
     writing: Mutex<Result<(), Not>>,
     noting: Mutex<usize>,
@@ -48,8 +49,7 @@ impl House {
             policy: Mutex::new(Some(json!({PROVIDER: OWN, ALLOWED: 5, DISABLED: false}))),
             administrator: false,
             last_in: None,
-            moved: Ok(false),
-            asked: Mutex::new(0),
+            undoes: Mutex::new(0),
             reading: Mutex::new(Ok(())),
             writing: Mutex::new(Ok(())),
             noting: Mutex::new(usize::MAX),
@@ -168,33 +168,13 @@ impl Locking for House {
         let by = if by == Some(NOBODY) { "nobody" } else { "own" };
         let allowed = policy.get(ALLOWED).unwrap_or(&Value::Null);
         self.happens(format!("write {allowed} {by}"));
-        put(&self.policy, Some(policy));
-        Ok(())
-    }
-}
-
-impl Server for House {
-    fn logs_by_account(&self) -> bool {
-        true
-    }
-
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        Err(Silent)
-    }
-
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
-        if let Ok(mut asked) = self.asked.lock() {
-            *asked += 1;
+        let mut undoes = self.undoes.lock().map_err(|_| Not::Answered)?;
+        if *undoes > 0 {
+            *undoes -= 1;
+        } else {
+            put(&self.policy, Some(policy));
         }
-        self.moved
-    }
-
-    async fn disable(&self, _id: &str, _policy: Value) -> Result<(), Silent> {
-        Err(Silent)
-    }
-
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
-        Err(Silent)
+        Ok(())
     }
 }
 
@@ -298,6 +278,9 @@ async fn wrong_passwords_lock_nothing_while_the_invitation_is_open_and_do_again_
     assert_eq!(house.happened(), ["note 1", "write -1 own", "note 1"]);
 
     let (waiting, _) = house.look(&books, waiting).await;
+    assert_eq!(house.happened(), ["note 1"]);
+    assert!(waiting.unseen.is_empty());
+    let (waiting, _) = house.look(&books, waiting).await;
     assert!(house.happened().is_empty());
 
     let (waiting, _) = house.look(&books.claimed(), waiting).await;
@@ -310,6 +293,7 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
     let mut house = House::invited();
     let books = Books::offering(true);
     let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let (waiting, _) = house.look(&books, waiting).await;
     let _ = house.happened();
     let (waiting, _) = house.look(&books, waiting).await;
     assert!(house.happened().is_empty());
@@ -401,53 +385,13 @@ async fn a_code_that_ended_is_ended_again_where_something_gave_it_back() {
     let house = House::code_used();
     let books = Books::offering(true);
     let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let (waiting, _) = house.look(&books, waiting).await;
     house.set(PROVIDER, json!(OWN));
     let _ = house.happened();
 
     let _ = house.look(&books, waiting).await;
 
     assert_eq!(house.happened(), ["write -1 nobody"]);
-}
-
-#[tokio::test]
-async fn a_password_set_at_the_media_server_itself_is_no_code() {
-    let house = House {
-        moved: Ok(true),
-        ..House::code_used()
-    };
-
-    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
-
-    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
-    assert!(waiting.used.is_empty());
-    let _ = house.happened();
-    put(&house.reading, Err(Not::Answered));
-    let (waiting, ended) = house.look(&Books::offering(true), waiting).await;
-    assert_eq!(ended, Ok(()));
-    put(&house.reading, Ok(()));
-
-    let taken_up = Books::offering(true).lapsed(Outcome::Left(Left::Claimed));
-    let (waiting, _) = house.look(&taken_up, waiting).await;
-    assert_eq!(house.field(ALLOWED), Some(json!(5)));
-    assert!(waiting.kept.is_empty());
-}
-
-#[tokio::test]
-async fn a_code_is_ended_also_where_the_log_does_not_say_who_set_a_password() {
-    for (moved, ends, by) in [
-        (Not::Given, Ok(()), NOBODY),
-        (Not::Answered, Err(Short::Silent), OWN),
-    ] {
-        let house = House {
-            moved: Err(moved),
-            ..House::code_used()
-        };
-
-        let (_, ended) = house.look(&Books::offering(true), Waiting::default()).await;
-
-        assert_eq!(ended, ends);
-        assert_eq!(house.field(PROVIDER), Some(json!(by)));
-    }
 }
 
 /// Declined, taken back or replaced by nothing, a code that ended opens the account no more,
@@ -545,6 +489,7 @@ async fn an_account_switched_off_or_moved_while_it_waits_is_left_alone() {
         let mut house = House::invited();
         let books = Books::offering(true);
         let (waiting, _) = house.look(&books, Waiting::default()).await;
+        let (waiting, _) = house.look(&books, waiting).await;
         house.set(field, value);
         house.last_in = Some(1_400);
         let _ = house.happened();
@@ -657,36 +602,6 @@ async fn a_code_ends_where_a_claim_was_cut_off_that_had_lifted_a_hold() {
 
     assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
     assert!(waiting.ended("known").is_some());
-}
-
-/// The password somebody chose took and the answer was lost. The code that had ended before is
-/// no reason to keep them out.
-#[tokio::test]
-async fn a_claim_cut_off_that_did_take_gives_the_account_back() {
-    let mut house = House::code_used();
-    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
-    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
-    house.moved = Ok(true);
-    let begun = Books::offering(true).begun();
-
-    put(&house.writing, Err(Not::Given));
-    let (waiting, _) = house.look(&begun, waiting).await;
-    assert!(waiting.ended("known").is_some());
-    put(&house.writing, Ok(()));
-
-    let (given_back, _) = house.look(&begun, waiting.clone()).await;
-    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
-    let (waiting, _) = house.look(&begun, waiting).await;
-    assert_eq!(waiting, given_back);
-    let _ = house.happened();
-    let (waiting, _) = house.look(&begun, waiting).await;
-    assert_eq!(house.happened(), Vec::<String>::new());
-
-    let lapsed = begun.lapsed(Outcome::Left(Left::Claimed));
-    let (waiting, _) = house.look(&lapsed, waiting).await;
-    assert_eq!(house.field(ALLOWED), Some(json!(5)));
-    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
-    assert!(waiting.kept.is_empty());
 }
 
 /// Emby has no number of wrong passwords by account, so an invitation without a code asks it
@@ -818,24 +733,6 @@ async fn an_account_made_an_administrator_meanwhile_is_not_written() {
     assert!(waiting.kept.is_empty());
 }
 
-/// Whether a password took that was being chosen is asked once: the server's whole log since
-/// the invitation is read for it.
-#[tokio::test]
-async fn whether_a_cut_off_claim_took_is_asked_once_where_it_did_not() {
-    let house = House::code_used();
-    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
-    put(&house.asked, 0);
-    let begun = Books::offering(true).begun();
-
-    let (waiting, _) = house.look(&begun, waiting).await;
-    let (waiting, _) = house.look(&begun, waiting).await;
-    let (_, ended) = house.look(&begun, waiting).await;
-
-    assert_eq!(ended, Ok(()));
-    assert_eq!(house.asked.lock().map(|asked| *asked).ok(), Some(1));
-    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
-}
-
 /// The code is used after the clock was set back, so the sign-in is dated before the
 /// invitation was made. It ends the code all the same.
 #[tokio::test]
@@ -854,19 +751,16 @@ async fn a_code_used_while_the_clock_was_set_back_ends() {
     assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
 }
 
-/// The media server would not say for once, so it is asked again.
+/// Whether the password somebody chose took is not known, so the code stays ended. Once it was seen
+/// to open the account, what signs its person in is given back.
 #[tokio::test]
-async fn whether_a_cut_off_claim_took_is_asked_again_where_the_server_would_not_say() {
-    let mut house = House::code_used();
+async fn a_code_that_ended_is_given_back_once_a_password_proved_itself_and_not_before() {
+    let house = House::code_used();
     let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
-    let begun = Books::offering(true).begun();
-    house.moved = Err(Not::Given);
-    let (waiting, ended) = house.look(&begun, waiting).await;
-    assert_eq!(ended, Ok(()));
+
+    let (waiting, _) = house.look(&Books::offering(true).begun(), waiting).await;
     assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
 
-    house.moved = Ok(true);
-    let _ = house.look(&begun, waiting).await;
-
+    let _ = house.look(&Books::offering(true).claimed(), waiting).await;
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
 }

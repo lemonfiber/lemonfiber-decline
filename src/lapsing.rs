@@ -136,7 +136,7 @@ where
                 server,
                 (&mut waiting, noting),
                 &reread,
-                taking,
+                (taking, taken.claims.was_undone(&invitation.token)),
             );
             match tried.await {
                 Came::Undone(closed) => came = Came::Undone(closed),
@@ -180,14 +180,15 @@ const fn undone(closed: Closed) -> &'static str {
     }
 }
 
-/// Take back the one invitation whose window has closed, and what came of it.
+/// Take back the one invitation whose window has closed, and what came of it. Where a password was
+/// set with it and did not stay, as `undone` says, the server's log of that is no claim.
 async fn taken_back<Reread, Read>(
     now: u64,
     invitation: &Invitation,
     server: &impl Server,
     (waiting, noting): (&mut Waiting, &impl Noting),
     reread: &Reread,
-    taking: Taking,
+    (taking, undone): (Taking, bool),
 ) -> Came
 where
     Reread: Fn() -> Read,
@@ -219,6 +220,7 @@ where
         .claimed_since(&invitation.account, invitation.issued)
         .await
     {
+        Ok(true) if undone => false,
         Ok(true) => return Came::Done(Outcome::Left(Left::Claimed)),
         Ok(false) => true,
         Err(Not::Answered | Not::Keyed)

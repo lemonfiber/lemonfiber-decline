@@ -6,13 +6,15 @@ use std::time::Duration;
 
 use super::recording::Records;
 use super::{doubt, fresh, media_server, now, Service};
+use crate::claiming::Recording as _;
+use crate::formats::claim::Claim;
 use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Waiting;
 use crate::formats::Unreadable;
-use crate::locking::{Beneath, Keeping as _, Short};
-use crate::media::{normalised, MediaServer};
+use crate::locking::{Beneath, Keeping as _, Locking as _, Short};
+use crate::media::{normalised, MediaServer, Server as _};
 use crate::waiting::{Known, Noting as _};
 
 /// How often the service looks for accounts the media server locked.
@@ -88,7 +90,9 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
 /// [`looked`] on `server`, where the caller holds the lock on what is recorded. A media server
 /// that lifts its own locks is asked for none.
 ///
-/// A decline that was cut off is finished first. Whether a one-time code was used is looked at
+/// A claim that was made and could not be recorded whole is recorded first, and while that cannot
+/// be done no invited account is written: it would be taken for one nobody finished. A decline that
+/// was cut off is finished next. Whether a one-time code was used is looked at
 /// before any invitation is taken back, and none is while the media server does not answer or
 /// that use cannot be recorded: an account somebody opened with its code is theirs. Locks are
 /// looked for all the same where only the record fails, so a hold that is over is lifted.
@@ -97,9 +101,16 @@ pub(super) async fn looked(service: &Service, at: u64) -> Result<(), Short> {
 pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> Result<(), Short> {
     let config = &service.settings.config;
     let records = Records(config);
-    let waited = match super::declining::finished(&records, server, at).await {
-        Ok(()) => waited(config, server, at).await,
-        cut => cut,
+    let waited = if service.finished(&records).await {
+        match came_in(&records, server, at).await {
+            Ok(()) => match super::declining::finished(&records, server, at).await {
+                Ok(()) => waited(config, server, at).await,
+                cut => cut,
+            },
+            cut => cut,
+        }
+    } else {
+        Err(Short::Unkept)
     };
     if matches!(waited, Err(Short::Silent | Short::Keyless)) {
         if let Ok(locks) = records.locks().await {
@@ -121,6 +132,54 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
         Ok(())
     };
     waited.and(locks)
+}
+
+/// Each claim nobody could be certain of recorded as made, once its person is in: the server has
+/// the password moving since they chose it, and names somebody signing in after that. Nobody was
+/// told the one from before, so it was not that one. Where a one-time code was, it may have been.
+async fn came_in(records: &Records<'_>, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let read = (
+        records.claims().await,
+        records.table().await,
+        records.waiting().await,
+    );
+    let (Ok(mut claims), Ok(table), Ok(waiting)) = read else {
+        return Ok(());
+    };
+    for claim in claims.claims.clone() {
+        let row = table.find(&claim.token);
+        let open = row.is_some_and(|row| !row.code && row.open_at(at));
+        let Some(before) = waiting.settling_under(&claim.token) else {
+            continue;
+        };
+        if claim.finished || !open || !server.logs_by_account() {
+            continue;
+        }
+        let read = match server.account_of(&claim.account).await {
+            Ok(read) => read,
+            Err(not) => match Short::of(not) {
+                Some(short) => return Err(short),
+                None => continue,
+            },
+        };
+        let since = read.map_or(before.last_in, |account| account.last_in);
+        let said = |at: Option<u64>| at != Some(u64::MAX);
+        if since == before.last_in || !said(since) || !said(before.last_in) {
+            continue;
+        }
+        let chose = claim.at.saturating_sub(1);
+        if server.claimed_since(&claim.account, chose).await != Ok(true) {
+            continue;
+        }
+        claims = claims.with(Claim {
+            finished: true,
+            ..claim
+        });
+        if !records.record(&claims).await {
+            return Err(Short::Unkept);
+        }
+    }
+    Ok(())
 }
 
 /// Whose invitation is open kept open to them, and each one-time code used ended.

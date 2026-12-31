@@ -177,8 +177,11 @@ impl Declining for Holding {
             )
             .await
             {
-                Chosen::Claimed | Chosen::ClaimedNotAlone => Claiming::Claimed,
-                Chosen::Used | Chosen::Unsure { .. } => Claiming::Used,
+                Chosen::Claimed => Claiming::Claimed,
+                Chosen::ClaimedNotAlone => Claiming::ClaimedNotAlone,
+                Chosen::Unsure { .. } => Claiming::NotCertain,
+                Chosen::Earlier => Claiming::Earlier,
+                Chosen::Used => Claiming::Used,
                 Chosen::NotOpen => Claiming::NotOpen,
                 Chosen::TooShort(least) => Claiming::TooShort { least },
                 Chosen::Unchanged => Claiming::Unchanged,
@@ -314,12 +317,13 @@ const fn untold(why: Untold) -> LockUntold {
 
 /// Write `text` to the file `name` in `config`, whole, from a copy made afresh and
 /// readable by the service's own user alone, so a copy left behind lends it neither its
-/// permissions nor a link, and a reader never sees half of one.
+/// permissions nor a link, and a reader never sees half of one. It is there after a power cut too.
 ///
 /// # Errors
 ///
 /// Why the copy could not be cleared, written or renamed over the file.
 pub(crate) async fn replaced(config: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let config = config.to_owned();
     let record = config.join(name);
     let writing = config.join(format!("{name}.writing"));
     let text = text.to_owned();
@@ -337,7 +341,8 @@ pub(crate) async fn replaced(config: &Path, name: &str, text: &str) -> std::io::
             .open(&writing)?;
         out.write_all(text.as_bytes())?;
         out.sync_all()?;
-        std::fs::rename(&writing, &record)
+        std::fs::rename(&writing, &record)?;
+        std::fs::File::open(&config)?.sync_all()
     })
     .await
     .map_err(std::io::Error::other)?

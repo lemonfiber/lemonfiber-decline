@@ -1,16 +1,23 @@
 //! What stands between an invited person and their account while their invitation is open.
 //!
-//! Wrong passwords somebody offers lock an account whose invitation is open for nobody: until
-//! the invitation is over it allows any number of them. A one-time code stops opening the
-//! account at the first sign-in with it, and the session it opened goes on. Once a password was
-//! chosen the account opens again at once, and wrong passwords go on locking it for nobody until
-//! its person is in, for [`SETTLING`] at most: whoever still tries the old one would keep them out
-//! right after they were told that theirs is set. On a server without such a number a lock is
-//! lifted in that time.
+//! On a server with a number of wrong passwords for each account, wrong ones somebody offers lock
+//! an account whose invitation is open for nobody: until the invitation is over it allows any
+//! number of them. On one without, they can lock it, and the personal link opens it again. A
+//! one-time code stops opening the account at the first sign-in with it, and the session it opened
+//! goes on. Once a password was chosen the account opens again at once, and wrong passwords go on
+//! locking it for nobody until its person is in, for [`SETTLING`] at most: whoever still tries the
+//! old one would keep them out right after they were told that theirs is set. On a server without
+//! such a number a lock is lifted in that time. Where it is not certain that a password was set,
+//! the invitation stays open and wrong passwords go on locking nothing, until somebody is seen
+//! signing in after it moved: nobody was told the one from before.
 //!
 //! **What an account had is recorded before the account is written**, so a stop between the two
-//! is finished at the next look. An account that is switched off, administers the server or is
-//! signed in by somebody else is not written at all.
+//! is finished at the next look. What was written stays on record until a later look saw it stand.
+//! An account that is switched off, administers the server or is signed in by somebody else is not
+//! written at all.
+//!
+//! **Only a password seen to open the account is its person's own.** That the server's log has one
+//! moving says nothing: the server can put the old one back after it wrote that down.
 
 use serde_json::Value;
 
@@ -21,7 +28,10 @@ use crate::formats::server::Dialect;
 use crate::formats::waiting::{Before, Ended, Own, Wait, Waiting};
 use crate::formats::TokenHash;
 use crate::locking::{Locking, Not, Short};
-use crate::media::{normalised, Account, By, Server};
+use crate::media::{normalised, Account, By};
+
+mod numbers;
+mod standing;
 
 /// How long after it was made an invitation is taken for one whose code nobody was told yet, in
 /// seconds. An older one is handed over anew because what this service had on record is lost.
@@ -63,8 +73,6 @@ pub(crate) trait Noting {
 enum Over {
     /// The invitation, made at `issued`, is still open, or its end not recorded yet.
     Not {
-        /// When it was made.
-        issued: u64,
         /// Whether its password is a one-time code.
         code: bool,
         /// Whether somebody began to choose a password and whether that took is not known.
@@ -123,7 +131,7 @@ pub(crate) async fn passed(
     now: u64,
     known: &Known<'_>,
     waiting: Waiting,
-    (server, dialect): (&(impl Locking + Server), Dialect),
+    (server, dialect): (&impl Locking, Dialect),
     noting: &impl Noting,
 ) -> Passed {
     let mut pass = Pass {
@@ -148,8 +156,9 @@ struct Pass<'a, S, N> {
     noting: &'a N,
 }
 
-impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
+impl<S: Locking, N: Noting> Pass<'_, S, N> {
     async fn made(&mut self) -> Result<(), Short> {
+        self.stood().await?;
         self.settled().await?;
         for wait in self.waiting.kept.clone() {
             match self.over(&wait) {
@@ -165,11 +174,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         }
         for wait in self.waiting.kept.clone() {
             match self.over(&wait) {
-                Over::Not {
-                    issued,
-                    code,
-                    begun,
-                } => self.kept_open(wait, (issued, code, begun)).await?,
+                Over::Not { code, begun } => self.kept_open(wait, (code, begun)).await?,
                 Over::Settling | Over::Claimed => {}
                 Over::Closed if self.needed(&wait) => {}
                 Over::Closed => self.put_back(&wait, false).await?,
@@ -184,6 +189,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// where it does not say when anybody was in, only the time counts.
     async fn settled(&mut self) -> Result<(), Short> {
         for one in self.waiting.settling.clone() {
+            if self.is_uncertain(&one.token) {
+                continue;
+            }
             let over = self.now.saturating_sub(one.at) >= SETTLING
                 || self.read(&one.account).await?.is_none_or(|account| {
                     let said = |at: Option<u64>| at != Some(u64::MAX);
@@ -196,20 +204,32 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         Ok(())
     }
 
+    /// Whether it is not known what became of the password chosen with the invitation `token` opens,
+    /// and that invitation is still open.
+    fn is_uncertain(&self, token: &TokenHash) -> bool {
+        let claim = self.known.claims.of(token);
+        let row = self.known.table.find(token);
+        claim.is_some_and(|claim| !claim.finished)
+            && row.is_some_and(|row| row.open_at(self.now))
+            && self.known.lapsed(token).is_none()
+            && self.known.refusals.of(token).is_none()
+    }
+
     /// Each account whose person chose a password and is not in yet let in again, where the server
     /// locked it for wrong passwords and has no number of them to raise.
     async fn let_in(&self) -> Result<(), Short> {
         if self.dialect.limits_accounts() {
             return Ok(());
         }
-        for one in &self.waiting.settling {
+        let early = |at: u64| self.now.saturating_sub(at) < SETTLING;
+        for one in self.waiting.settling.iter().filter(|one| early(one.at)) {
             let account = self.read(&one.account).await?;
             let locked = |one: &Account| !one.disabled && self.dialect.is_locked(&one.policy);
             let policy = account
                 .filter(locked)
                 .and_then(|one| self.dialect.opened(&one.policy, None));
             if let Some(policy) = policy {
-                self.write(&one.account, policy).await?;
+                self.put(&one.account, policy).await?;
             }
         }
         Ok(())
@@ -270,8 +290,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         }
         match (self.known.lapsed(&wait.token), row) {
             (Some(Outcome::Left(Left::Claimed)), _) if wait.ended.is_none() => Over::Claimed,
-            (None, Some(row)) => Over::Not {
-                issued: row.issued,
+            (None, Some(_)) => Over::Not {
                 code,
                 begun: claim.is_some(),
             },
@@ -322,11 +341,21 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     }
 
     /// `policy` written to the account `id`, and whether the server took it.
-    async fn write(&self, id: &str, policy: Value) -> Result<bool, Short> {
+    async fn put(&self, id: &str, policy: Value) -> Result<bool, Short> {
         match self.server.rewrite(id, policy).await {
             Ok(()) => Ok(true),
             Err(not) => Short::of(not).map_or(Ok(false), Err),
         }
+    }
+
+    /// The same where it was as `was`, to be seen standing at a later look: recorded with whatever
+    /// is recorded next.
+    async fn write(&mut self, id: &str, was: &Value, policy: Value) -> Result<bool, Short> {
+        let took = self.put(id, policy.clone()).await?;
+        if took {
+            self.waiting = self.waiting.clone().wrote(id, (was, &policy));
+        }
+        Ok(took)
     }
 
     /// `after` recorded in place of what was.
@@ -358,7 +387,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             let Some(policy) = self.dialect.opened(&account.policy, provider) else {
                 return Ok(());
             };
-            if !self.write(id, policy).await? {
+            if !self.write(id, &account.policy, policy).await? {
                 return Ok(());
             }
         } else if account.signed_in_by != By::Own {
@@ -378,33 +407,26 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 Some(before) => before.last_in,
                 None => account.last_in.filter(|at| *at < invitation.issued),
             },
-            own: Own::NotAsked,
+            own: Own::NotSeen,
             ended: None,
         };
         self.noted(self.waiting.clone().with(wait)).await
     }
 
-    /// The account of `wait` kept open to its person: wrong passwords lock nothing, and the
-    /// one-time code of an invitation made at `issued` opens it no more once somebody signed in
-    /// with it, or `begun` to choose a password and may have. Somebody did where the media
-    /// server names another moment for it than before, whatever either clock says.
+    /// The account of `wait` kept open to its person: wrong passwords lock nothing, and its
+    /// one-time code opens it no more once somebody signed in with it, or `begun` to choose a
+    /// password and may have. Somebody did where the media server names another moment for it than
+    /// before, whatever either clock says.
     async fn kept_open(
         &mut self,
         mut wait: Wait,
-        (issued, code, begun): (u64, bool, bool),
+        (code, begun): (bool, bool),
     ) -> Result<(), Short> {
         if wait.ended.is_some() {
-            if begun && wait.own == Own::NotAsked {
-                let own = self.own_password(&wait, issued).await?;
-                if own == Some(true) {
-                    return self.theirs(wait).await;
-                }
-                if own.is_some() || !self.server.logs_by_account() {
-                    wait.own = Own::NotSaid;
-                    self.noted(self.waiting.clone().with(wait.clone())).await?;
-                }
-            }
             return self.shut(&wait).await;
+        }
+        if begun && !code {
+            self.watched(&wait).await?;
         }
         if wait.opened && (!code || wait.own == Own::Set) {
             return Ok(());
@@ -413,24 +435,15 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         let Some(account) = account.filter(|account| !account.disabled) else {
             return Ok(());
         };
-        if !wait.opened {
-            if let Some(policy) = self.dialect.widened(&account.policy) {
-                if !self.write(&wait.account, policy).await? {
-                    return Ok(());
-                }
-            }
-            wait.opened = true;
-            self.noted(self.waiting.clone().with(wait.clone())).await?;
+        if !wait.opened && !self.widened(&mut wait, &account).await? {
+            return Ok(());
         }
         let used = account
             .last_in
             .filter(|at| code && Some(*at) != wait.last_in);
-        if !code || (used.is_none() && !begun) || account.signed_in_by != By::Own {
+        let ends = code && wait.own != Own::Set && (used.is_some() || begun);
+        if !ends || account.signed_in_by != By::Own {
             return Ok(());
-        }
-        if self.own_password(&wait, issued).await? == Some(true) {
-            wait.own = Own::Set;
-            return self.noted(self.waiting.clone().with(wait)).await;
         }
         wait.ended = Some(Ended {
             used: used.map(|at| at.min(self.now)),
@@ -446,11 +459,12 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         let ended = wait.ended.as_ref();
         let provider = ended.and_then(|ended| ended.provider.clone());
         let account = self.read(&wait.account).await?;
-        let shut = account.filter(|one| self.dialect.is_shut(&one.policy));
-        let opened = shut.and_then(|one| self.dialect.opened(&one.policy, provider.as_deref()));
-        if let Some(policy) = opened {
-            if !self.write(&wait.account, policy).await? {
-                return Ok(());
+        if let Some(shut) = account.filter(|one| self.dialect.is_shut(&one.policy)) {
+            let opened = self.dialect.opened(&shut.policy, provider.as_deref());
+            if let Some(policy) = opened {
+                if !self.write(&wait.account, &shut.policy, policy).await? {
+                    return Ok(());
+                }
             }
         }
         wait.own = Own::Set;
@@ -458,25 +472,20 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         self.noted(self.waiting.clone().with(wait)).await
     }
 
-    /// Whether the person set a password of their own at the media server itself, so what opens
-    /// the account is no code any more; nothing where the server would not say.
-    async fn own_password(&self, wait: &Wait, issued: u64) -> Result<Option<bool>, Short> {
-        match self.server.claimed_since(&wait.account, issued).await {
-            Ok(moved) => Ok(Some(moved)),
-            Err(not) => Short::of(not).map_or(Ok(None), Err),
-        }
-    }
-
     /// No password opening the account of `wait`, whose one-time code ended, whatever was written
     /// to it since.
-    async fn shut(&self, wait: &Wait) -> Result<(), Short> {
+    async fn shut(&mut self, wait: &Wait) -> Result<(), Short> {
         let account = self.read(&wait.account).await?;
         let open = |one: &Account| !one.disabled && !self.dialect.is_shut(&one.policy);
         let Some(account) = account.filter(open) else {
             return Ok(());
         };
+        let after = self.waiting.clone().shutting(&wait.account);
+        if after != self.waiting {
+            self.noted(after).await?;
+        }
         let shut = self.dialect.shut(account.policy);
-        self.write(&wait.account, shut).await.map(|_| ())
+        self.put(&wait.account, shut).await.map(|_| ())
     }
 
     /// The account of `wait` as it was before its invitation: how many wrong passwords it
@@ -517,7 +526,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             let opened =
                 provider.and_then(|ended| self.dialect.opened(within, ended.provider.as_deref()));
             if let Some(policy) = opened.or(limited) {
-                if !self.write(&wait.account, policy).await? {
+                if !self.write(&wait.account, &account.policy, policy).await? {
                     return Ok(());
                 }
             }

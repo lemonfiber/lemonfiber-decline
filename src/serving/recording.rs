@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use super::Service;
 use crate::claiming::Recording;
-use crate::formats::claim::Claims;
+use crate::formats::claim::{Claim, Claims};
 use crate::formats::decline::{File, Lapses, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::waiting::{Settling, Waiting};
@@ -17,8 +18,8 @@ pub(super) struct Records<'a>(pub(super) &'a Path);
 impl Records<'_> {
     /// The account that waits under `token` recorded as signed in to by this service
     /// at `last_in`, and as one whose person `chose` a password and is waited for, where they
-    /// did. Where only the media server says so, it is `theirs` on its word, and a one-time code
-    /// that ended there is none any more. Nothing where the record of waiting accounts cannot be
+    /// did or may have. Where that was seen, or a media server that undoes no change says so, it is
+    /// `theirs`, and a one-time code that ended there is none any more. Nothing where the record of waiting accounts cannot be
     /// read.
     pub(super) async fn entered(
         &self,
@@ -89,6 +90,34 @@ impl Records<'_> {
     /// The accounts whose invitation is open, and the one-time codes used.
     pub(super) async fn waiting(&self) -> Result<Waiting, Unreadable> {
         self.read(File::Waiting, Waiting::read).await
+    }
+}
+
+impl Service {
+    /// `claim` kept as one whose password was seen to open the account, until it is on record.
+    pub(super) async fn proves(&self, claim: Claim) {
+        let mut proven = self.proven.lock().await;
+        proven.retain(|one| one.token != claim.token);
+        proven.push(claim);
+    }
+
+    /// Every claim seen to have been made recorded as finished, and whether that is so, where the
+    /// caller holds the lock on what is recorded.
+    pub(super) async fn finished(&self, records: &Records<'_>) -> bool {
+        let mut proven = self.proven.lock().await;
+        if proven.is_empty() {
+            return true;
+        }
+        let Ok(claims) = records.claims().await else {
+            return false;
+        };
+        let after = proven.iter().cloned().fold(claims.clone(), Claims::with);
+        let recorded = |one: &Claim| claims.of(&one.token) == Some(one);
+        if !proven.iter().all(recorded) && !records.record(&after).await {
+            return false;
+        }
+        proven.clear();
+        true
     }
 }
 

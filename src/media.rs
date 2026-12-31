@@ -155,23 +155,34 @@ impl MediaServer {
     }
 
     /// Whether the server answers and takes the key, asked by what only the holder of one is told.
+    /// Anything it answers but that, or that it does not take the key, is no answer of its own.
     pub(crate) async fn reached(&self) -> Reaching {
-        match self.get(HELD_BACK, &[]).await {
-            Ok(Some(_)) => Reaching::Answered,
-            Ok(None) | Err(Not::Keyed | Not::Given) => Reaching::Refused,
-            Err(Not::Answered) => Reaching::Silent,
+        let Ok(answer) = self.asked(HELD_BACK, &[]).await else {
+            return Reaching::Silent;
+        };
+        let status = answer.status();
+        if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+            Reaching::Refused
+        } else if status.is_success() && answer.json::<Value>().await.is_ok() {
+            Reaching::Answered
+        } else {
+            Reaching::Silent
         }
     }
 
-    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Not> {
-        let answer = self
-            .client
+    /// Whatever the server answers at `path` to the holder of the key.
+    async fn asked(&self, path: &str, query: &[(&str, &str)]) -> Result<reqwest::Response, Not> {
+        self.client
             .get(self.at(path)?)
             .query(query)
             .header("Authorization", self.authorisation())
             .send()
             .await
-            .map_err(|_| Not::Answered)?;
+            .map_err(|_| Not::Answered)
+    }
+
+    async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Not> {
+        let answer = self.asked(path, query).await?;
         if answer.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }

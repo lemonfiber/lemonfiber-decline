@@ -1,8 +1,10 @@
 //! Choosing a password with an invitation's secret, for the page and the contract alike.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use lemonfiber_ports::sealing::{open, Bound};
+use tokio::task::JoinHandle;
 
 use super::looking::sought;
 use super::recording::Records;
@@ -62,8 +64,16 @@ fn begun(claims: &Claims, token: &TokenHash) -> Option<bool> {
     claims.of(token).map(|claim| !claim.finished)
 }
 
+/// How long whoever chose a password waits for what came of it. Longer, and the page they wait
+/// for would be cut off without a word.
+const WAITED_FOR: Duration = Duration::from_secs(150);
+
 /// The password `wanted` chosen `by` whoever holds `secret`, one at a time, in a task of its
-/// own: once begun it is finished, whether or not whoever asked still waits for the answer.
+/// own: once begun it is finished, whether or not whoever asked still waits for the answer. Where
+/// that takes longer than they wait, they are told that it is not certain, which it is not yet.
+///
+/// The lock on what is recorded is held all the while. Each record is written whole, and a look in
+/// between would find a claim that is begun, end its one-time code and put its number back.
 ///
 /// Everything the secret has to prove is held against the records before the media server is
 /// asked anything. A record that cannot be read changes nothing and is said in the log.
@@ -87,7 +97,15 @@ pub(crate) async fn claimed(
             came
         }
     });
-    claiming.await.unwrap_or(Chosen::Unsure { said_yes: false })
+    within(WAITED_FOR, claiming).await
+}
+
+/// What `claiming` came to, or that it is not certain where it takes longer than `longest`.
+async fn within(longest: Duration, claiming: JoinHandle<Chosen>) -> Chosen {
+    match tokio::time::timeout(longest, claiming).await {
+        Ok(Ok(came)) => came,
+        Ok(Err(_)) | Err(_) => Chosen::Unsure { said_yes: false },
+    }
 }
 
 /// [`claimed`], where the caller holds the lock on what is recorded.
@@ -136,7 +154,7 @@ async fn taken(
     if silent || !opened(&records, &server, invitation).await? {
         return Ok(Chosen::Unchanged);
     }
-    let (came, _) = chosen(
+    let (came, claims, entered) = chosen(
         (at, by),
         invitation,
         (&interim, wanted, table.least),
@@ -151,16 +169,22 @@ async fn taken(
         Ok(Some(account)) => account.last_in,
         Ok(None) | Err(_) => Some(u64::MAX),
     };
+    if let Some(claim) = claims.of(&token).filter(|claim| claim.finished) {
+        service.proves(claim.clone()).await;
+    }
     let likely = came == Chosen::Unsure { said_yes: true } && !server.logs_by_account();
-    let chose = likely || matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone);
-    let chose = chose.then(|| Settling {
+    let made = matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone);
+    let waited_for = made || matches!(came, Chosen::Unsure { .. });
+    let chose = waited_for.then(|| Settling {
         token: token.clone(),
         account: invitation.account.clone(),
         last_in,
         at,
     });
-    if chose.is_some() || matches!(read, Ok(Some(_))) {
-        let _ = records.entered(&token, last_in, (chose, likely)).await;
+    if chose.is_some() || (entered && matches!(read, Ok(Some(_)))) {
+        let _ = records
+            .entered(&token, last_in, (chose, likely || made))
+            .await;
     }
     let _ = sought(service, &server, at).await;
     Ok(came)
@@ -172,7 +196,8 @@ async fn taken(
 /// the next look ends it again.
 ///
 /// Whether the old password is refused is told by offering it, which is a wrong one, so none may
-/// lock the account by then. The number it allowed is noted before it is written.
+/// lock the account by then. The number it allowed is noted before it is written, and what was
+/// written stays on record until a look saw it stand.
 async fn opened(
     records: &Records<'_>,
     server: &MediaServer,
@@ -201,22 +226,35 @@ async fn opened(
         let wait = Wait {
             token: invitation.token.clone(),
             account: invitation.account.clone(),
-            allowed: waiting.allowed(&invitation.account).or(Some(number)),
+            allowed: Some(number),
             since: now(),
-            opened: true,
+            opened: false,
             last_in: account.last_in,
-            own: Own::NotAsked,
+            own: Own::NotSeen,
             ended,
         };
-        if !records.note(&waiting.with(wait)).await {
+        let after = waiting.with(wait).seen(&invitation.account);
+        if !records.note(&after).await {
             return Ok(false);
         }
         policy = server
             .dialect
             .widened(policy.as_ref().unwrap_or(&account.policy));
     }
-    match policy {
-        Some(policy) => Ok(server.rewrite(&invitation.account, policy).await.is_ok()),
-        None => Ok(true),
+    let Some(policy) = policy else {
+        return Ok(true);
+    };
+    let id = &invitation.account;
+    if server.rewrite(id, policy.clone()).await.is_err() {
+        return Ok(false);
     }
+    let after = records
+        .waiting()
+        .await?
+        .wrote(id, (&account.policy, &policy));
+    let _ = records.note(&after).await;
+    Ok(true)
 }
+
+#[cfg(test)]
+mod tests;
