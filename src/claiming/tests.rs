@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{chosen, Chosen, Person, Recording, SignedIn};
+use super::{chosen, Chosen, Others, Person, Recording, SignedIn};
 use crate::formats::claim::{ChosenAt, Claims};
 use crate::formats::decline::Invitation;
 use crate::formats::TokenHash;
@@ -61,6 +61,8 @@ struct House {
     /// How many times the account can be read until no password opens it.
     opens_for: Mutex<usize>,
     happened: Mutex<Vec<String>>,
+    /// How many times the accounts of the others were looked after.
+    others: Mutex<usize>,
 }
 
 impl House {
@@ -91,6 +93,7 @@ impl House {
             slow: Duration::ZERO,
             opens_for: Mutex::new(usize::MAX),
             happened: Mutex::new(Vec::new()),
+            others: Mutex::new(0),
         }
     }
 
@@ -123,8 +126,12 @@ impl House {
     }
 
     async fn choose_one(&self, password: &str, claims: Claims) -> (Chosen, Claims) {
+        self.choose_at(1_500, password, claims).await
+    }
+
+    async fn choose_at(&self, at: u64, password: &str, claims: Claims) -> (Chosen, Claims) {
         let (came, claims, _) = chosen(
-            (1_500, ChosenAt::Page),
+            (at, ChosenAt::Page),
             &invitation(),
             (INTERIM.as_str(), password, 12),
             claims,
@@ -298,6 +305,14 @@ impl Recording for House {
             put(&self.gone, true);
         }
         true
+    }
+}
+
+impl Others for House {
+    async fn looked_after(&self) {
+        if let Ok(mut others) = self.others.lock() {
+            *others += 1;
+        }
     }
 }
 

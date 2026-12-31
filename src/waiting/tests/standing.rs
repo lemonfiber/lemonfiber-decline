@@ -3,7 +3,7 @@
 use serde_json::json;
 
 use super::{invitation, put, Books, House, NOW, OWN};
-use crate::formats::decline::{Table, LEAST};
+use crate::formats::decline::{Left, Outcome, Table, LEAST};
 use crate::formats::lock::{Lock, SetAside, Standing};
 use crate::formats::waiting::{Settling, Waiting};
 use crate::formats::TokenHash;
@@ -230,4 +230,47 @@ async fn an_account_somebody_opened_again_meanwhile_is_its_persons_without_a_wri
     );
     assert!(waiting.ended("known").is_none());
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+}
+
+/// The device put the account back as it was in the very look that ended the code, and the window
+/// closed right after.
+#[tokio::test]
+async fn a_code_whose_end_did_not_stand_as_the_window_closed_is_ended_again() {
+    let house = House::code_used();
+    put(&house.undoes, 2);
+    let books = Books::offering(true);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+    let closed = books.lapsed(Outcome::Left(Left::Claimed));
+
+    let (waiting, _) = house.look(&closed, waiting).await;
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+    assert!(!waiting.kept.is_empty());
+    let (waiting, _) = house.look(&closed, waiting).await;
+
+    assert!(waiting.kept.is_empty() && waiting.explains("known"));
+    assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
+}
+
+/// A password is being chosen for the account right now, so nothing of it is written or noted.
+#[tokio::test]
+async fn an_account_a_password_is_being_chosen_for_is_left_alone() {
+    let house = House::code_used();
+    let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
+    let _ = house.happened();
+    let sparing = Books {
+        spared: Some("KNOWN"),
+        ..Books::offering(true).claimed()
+    };
+
+    let (left, ended) = house.look(&sparing, waiting.clone()).await;
+
+    assert_eq!((left, ended), (waiting, Ok(())));
+    assert!(house.happened().is_empty());
+    let offered = Books {
+        spared: Some("KNOWN"),
+        ..Books::offering(true)
+    };
+    let fresh = house.look(&offered, Waiting::default()).await;
+    assert_eq!(fresh, (Waiting::default(), Ok(())));
 }

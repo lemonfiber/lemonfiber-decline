@@ -7,6 +7,8 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use super::super::Service;
 use super::once;
 use crate::claiming::Chosen;
@@ -16,7 +18,10 @@ use crate::formats::TokenHash;
 /// How long before each try.
 pub(super) const APART: Duration = Duration::from_secs(15);
 
-/// How many there are at most: five minutes of them.
+/// How long after the first one was not certain no other try is begun.
+pub(super) const AT_MOST: Duration = Duration::from_mins(5);
+
+/// How many there are at most.
 const TRIES: usize = 20;
 
 impl Service {
@@ -27,6 +32,11 @@ impl Service {
         let turn = turns.entry(token.as_str().to_owned()).or_default();
         *turn += 1;
         *turn
+    }
+
+    /// Whether one of the passwords typed with it since this service started was not certain.
+    pub(super) async fn was_uncertain(&self, token: &TokenHash) -> bool {
+        self.turns.lock().await.contains_key(token.as_str())
     }
 
     /// Whether nobody typed another with it since `turn`.
@@ -45,9 +55,9 @@ pub(in crate::serving) async fn again(
     apart: Duration,
 ) {
     let token = TokenHash::of(&secret);
+    let until = Instant::now() + AT_MOST;
     for _ in 0..TRIES {
-        tokio::time::sleep(apart).await;
-        if !service.is_newest(&token, turn).await {
+        if !waits(apart, until).await || !service.is_newest(&token, turn).await {
             return;
         }
         let came = once(&service, by, (&secret, &wanted)).await;
@@ -55,4 +65,14 @@ pub(in crate::serving) async fn again(
             return;
         }
     }
+}
+
+/// `apart` waited before the next try, or nothing and that there is none where it would begin after
+/// `until`, by a clock nobody sets.
+pub(super) async fn waits(apart: Duration, until: Instant) -> bool {
+    let there_is_time = Instant::now() + apart <= until;
+    if there_is_time {
+        tokio::time::sleep(apart).await;
+    }
+    there_is_time
 }

@@ -85,6 +85,8 @@ enum Odd {
     Another,
     /// It answers that the account is locked from the moment its password was changed.
     Besieged,
+    /// The same, and its answer to the change is lost.
+    BesiegedUnanswered,
     /// It goes on listing a session of the account.
     StaysIn,
     /// It lets no account be written.
@@ -189,7 +191,8 @@ async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (Status
         return (SILENT, Json(Value::Null));
     }
     if with(&house, |house| {
-        house.odd == Odd::Besieged && house.password != INTERIM
+        let besieged = matches!(house.odd, Odd::Besieged | Odd::BesiegedUnanswered);
+        besieged && house.password != INTERIM
     }) {
         return (StatusCode::FORBIDDEN, Json(Value::Null));
     }
@@ -252,6 +255,9 @@ async fn chooses(
             }
         }
     });
+    if with(&house, |house| house.odd == Odd::BesiegedUnanswered) {
+        return SILENT;
+    }
     StatusCode::NO_CONTENT
 }
 
@@ -816,6 +822,11 @@ async fn on_emby_wrong_passwords_that_never_stop_shut_nobody_out_of_what_they_ch
     with(&ana.house, |house| house.odd = Odd::Nothing);
     assert!(ana.chooses(&OURS).await.contains(EARLIER));
     assert_eq!(ana.password(), *MINE);
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(false));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(ana.policy("LockedOutDate"), json!(0));
 }
 
 /// Whether it can do its work is asked of the media server each time, changing nothing there.

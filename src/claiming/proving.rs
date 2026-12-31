@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::{Chosen, Person, Set};
+use super::{Chosen, Others, Person, Set};
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
 
@@ -30,14 +30,14 @@ pub(super) const AT_MOST: Duration = Duration::from_secs(45);
 ///
 /// To offer the old one is a wrong password at the server, which counts it. Where that has the
 /// server lock the account, it is let in again after the last look. `said` is what the server
-/// answered to setting the new one.
+/// answered to setting the new one. The `others` are looked after before each look.
 pub(super) async fn proved(
     name: &str,
     invitation: &Invitation,
     words: (&str, &str),
-    (server, said): (&impl Person, Result<(), Not>),
+    (server, others, said): (&impl Person, &impl Others, Result<(), Not>),
 ) -> Set {
-    let came = looked(name, &invitation.account, words, (server, said)).await;
+    let came = looked(name, &invitation.account, words, (server, others, said)).await;
     let _ = server.let_in(&invitation.account).await;
     came
 }
@@ -48,13 +48,14 @@ async fn looked(
     name: &str,
     account: &str,
     (interim, chosen): (&str, &str),
-    (server, said): (&impl Person, Result<(), Not>),
+    (server, others, said): (&impl Person, &impl Others, Result<(), Not>),
 ) -> Set {
     let until = Instant::now() + AT_MOST;
     let (mut said_yes, mut unanswered) = (said.is_ok(), said == Err(Not::Answered));
     let mut proofs = 0;
     for left in (0..LOOKS).rev() {
         tokio::time::sleep(APART).await;
+        others.looked_after().await;
         let is_last = left == 0 || Instant::now() >= until;
         match server.sign_in(name, interim).await {
             Ok(Some(signed)) => {

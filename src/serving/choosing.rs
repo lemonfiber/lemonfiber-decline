@@ -4,12 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lemonfiber_ports::sealing::{open, Bound};
+use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
-use super::looking::sought;
+use super::looking::{sought, waited};
 use super::recording::Records;
 use super::{media_server, now, Service};
-use crate::claiming::{chosen, too_short, Chosen};
+use crate::claiming::{chosen, opens, too_short, Chosen, Others, Recording};
 use crate::formats::claim::{ChosenAt, Claims};
 use crate::formats::decline::{Invitation, Table};
 use crate::formats::waiting::{Own, Settling, Wait};
@@ -99,6 +101,40 @@ pub(crate) async fn claimed(
     within(WAITED_FOR, claiming).await
 }
 
+/// How long after the others were looked after they are again, at the next step of a claim. A step
+/// can take seconds of its own, so it is less than between two looks.
+const OTHERS_AFTER: Duration = Duration::from_secs(3);
+
+/// What is on record while the password of one account is being chosen. The lock on it is held
+/// all that time, so whoever holds it looks after the accounts of the others.
+pub(super) struct Meanwhile<'a> {
+    /// What is on record.
+    pub(super) records: &'a Records<'a>,
+    /// The media server.
+    pub(super) server: &'a MediaServer,
+    /// The account whose password is being chosen, which is left alone.
+    pub(super) account: &'a str,
+    /// When the others were last looked after, nothing where they never were.
+    pub(super) last: Mutex<Option<Instant>>,
+}
+
+impl Recording for Meanwhile<'_> {
+    async fn record(&self, claims: &Claims) -> bool {
+        self.records.record(claims).await
+    }
+}
+
+impl Others for Meanwhile<'_> {
+    /// Every one-time code of theirs that was used ended.
+    async fn looked_after(&self) {
+        let mut last = self.last.lock().await;
+        if last.is_none_or(|last| last.elapsed() >= OTHERS_AFTER) {
+            *last = Some(Instant::now());
+            let _ = waited(self.records, self.server, (now(), Some(self.account))).await;
+        }
+    }
+}
+
 /// One try at it, where nobody else changes what is recorded.
 async fn once(service: &Service, by: ChosenAt, (secret, wanted): (&str, &str)) -> Chosen {
     let _recording = service.recording.lock().await;
@@ -139,6 +175,10 @@ async fn taken(
     let token = TokenHash::of(secret);
     let invitation = match standing(&records, (&token, at), &table).await? {
         Ok(invitation) => invitation,
+        Err(Chosen::Used) if service.was_uncertain(&token).await => {
+            let account = table.find(&token).map_or("", |one| one.account.as_str());
+            return Ok(counts(service, account, wanted).await);
+        }
         Err(instead) => return Ok(instead),
     };
     if too_short(wanted, table.least) {
@@ -170,13 +210,19 @@ async fn taken(
     if silent || !opened(&records, &server, invitation).await? {
         return Ok(Chosen::Unchanged);
     }
+    let meanwhile = Meanwhile {
+        records: &records,
+        server: &server,
+        account: &invitation.account,
+        last: Mutex::new(Some(Instant::now())),
+    };
     let (came, claims, entered) = chosen(
         (at, by),
         invitation,
         (&interim, wanted, table.least),
         records.claims().await?,
         &server,
-        &records,
+        &meanwhile,
     )
     .await;
     let at = now();
@@ -190,6 +236,7 @@ async fn taken(
     }
     let likely = came == Chosen::Unsure { said_yes: true } && !server.logs_by_account();
     let made = matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone);
+    let theirs = likely || made || came == Chosen::Earlier;
     let waited_for = made || matches!(came, Chosen::Unsure { .. });
     let chose = waited_for.then(|| Settling {
         token: token.clone(),
@@ -198,12 +245,36 @@ async fn taken(
         at,
     });
     if chose.is_some() || (entered && matches!(read, Ok(Some(_)))) {
-        let _ = records
-            .entered(&token, last_in, (chose, likely || made))
-            .await;
+        let _ = records.entered(&token, last_in, (chose, theirs)).await;
     }
     let _ = sought(service, &server, at).await;
     Ok(came)
+}
+
+/// Who the invitation the secret `token` opens is for, and the fewest characters a password may
+/// have, where one typed with it was not certain at first and turned out to be set since: whoever
+/// types another still has to be told that the earlier one counts.
+pub(super) async fn settled_since(service: &Service, token: &str) -> Option<(String, u32)> {
+    let token = TokenHash::of(token);
+    if !service.was_uncertain(&token).await {
+        return None;
+    }
+    let table = Records(&service.settings.config).table().await.ok()?;
+    let invitation = table.find(&token)?;
+    Some((invitation.name.clone(), table.least))
+}
+
+/// What is said of `wanted`, typed after a password nobody could be certain of turned out to be set
+/// on `account`: that the earlier one counts, unless this is that one.
+async fn counts(service: &Service, account: &str, wanted: &str) -> Chosen {
+    let Some(server) = media_server(&service.settings).await else {
+        return Chosen::Used;
+    };
+    if opens(account, wanted, &server).await == Some(false) {
+        Chosen::Earlier
+    } else {
+        Chosen::Used
+    }
 }
 
 /// The way for the invitation's own password cleared: a hold for wrong passwords or the end of

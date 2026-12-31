@@ -9,7 +9,7 @@ use lemonfiber_contract::Spoken;
 pub const UPSTREAM: &str = "lemonfiber decline";
 
 /// The minor of `invite.decline` it answers up to.
-const MINOR: u32 = 2;
+pub const MINOR: u32 = 2;
 
 /// Each contract it speaks.
 const SPEAKS: &[Spoken] = &[decline::speaking(MINOR)];

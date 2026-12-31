@@ -141,3 +141,20 @@ async fn a_session_a_try_nobody_was_certain_of_left_open_is_ended_by_the_next() 
     assert_eq!(super::finished(&claims), Some(true));
     assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(0));
 }
+
+/// The claim holds the lock on what is recorded, so nobody else would end a code of somebody
+/// else's that is used meanwhile.
+#[tokio::test(start_paused = true)]
+async fn the_others_are_looked_after_before_every_look_and_every_password() {
+    let house = listing(&[Ok(1); 40]);
+
+    let (came, happened) = after(&house).await;
+
+    assert_eq!(came, Chosen::ClaimedNotAlone);
+    let passwords = times(&happened, "changed");
+    let proofs = 2;
+    assert_eq!(
+        house.others.lock().map(|times| *times).ok(),
+        Some(proofs + passwords)
+    );
+}

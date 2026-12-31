@@ -12,7 +12,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
-use super::choosing::claimed;
+use super::choosing::{claimed, settled_since};
 use super::listening::Bounds;
 use super::recording::Records;
 use super::{now, Service};
@@ -122,6 +122,12 @@ pub(super) async fn password(
 ) -> Response {
     let (name, least) = match asked(&service, &token, Some(from)).await {
         Ok(open) => open,
+        Err(said @ Said::Standing(Standing::Accepted)) => {
+            match settled_since(&service, &token).await {
+                Some(open) => open,
+                None => return said.into_response(),
+            }
+        }
         Err(said) => return said.into_response(),
     };
     let asking = Bounds::household().asking;

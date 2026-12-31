@@ -52,6 +52,8 @@ pub(crate) struct Known<'a> {
     pub(crate) claims: &'a Claims,
     /// The accounts held for wrong passwords.
     pub(crate) locks: &'a Locks,
+    /// The account a password is being chosen for right now, which is left alone.
+    pub(crate) spared: Option<&'a str>,
 }
 
 impl Known<'_> {
@@ -59,6 +61,12 @@ impl Known<'_> {
     /// record.
     fn lapsed(&self, token: &TokenHash) -> Option<Outcome> {
         self.lapses?.of(token).map(|lapse| lapse.outcome)
+    }
+
+    /// Whether `account` is left alone now.
+    fn spares(&self, account: &str) -> bool {
+        self.spared
+            .is_some_and(|spared| normalised(spared) == normalised(account))
     }
 }
 
@@ -134,14 +142,23 @@ pub(crate) async fn passed(
     (server, dialect): (&impl Locking, Dialect),
     noting: &impl Noting,
 ) -> Passed {
+    let pruned = waiting.clone().pruned(now);
+    let moved = pruned.settling != waiting.settling;
     let mut pass = Pass {
         now,
         known,
-        waiting: waiting.pruned(now),
+        waiting,
         server,
         dialect,
         noting,
     };
+    if moved {
+        if let Err(short) = pass.noted(pruned).await {
+            return (pass.waiting, Err(short));
+        }
+    } else {
+        pass.waiting = pruned;
+    }
     let ended = pass.made().await;
     (pass.waiting, ended)
 }
@@ -160,7 +177,7 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
     async fn made(&mut self) -> Result<(), Short> {
         self.stood().await?;
         self.settled().await?;
-        for wait in self.waiting.kept.clone() {
+        for wait in self.due() {
             match self.over(&wait) {
                 Over::Claimed => self.put_back(&wait, true).await?,
                 Over::Settling if wait.ended.is_some() => self.theirs(wait).await?,
@@ -168,11 +185,11 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
             }
         }
         for invitation in &self.known.table.invitations {
-            if self.opens(invitation) {
+            if self.opens(invitation) && !self.known.spares(&invitation.account) {
                 self.begun(invitation).await?;
             }
         }
-        for wait in self.waiting.kept.clone() {
+        for wait in self.due() {
             match self.over(&wait) {
                 Over::Not { code, begun } => self.kept_open(wait, (code, begun)).await?,
                 Over::Settling | Over::Claimed => {}
@@ -184,12 +201,19 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
         self.forgotten().await
     }
 
+    /// Every account that waits and is not left alone now.
+    fn due(&self) -> Vec<Wait> {
+        let mut due = self.waiting.kept.clone();
+        due.retain(|wait| !self.known.spares(&wait.account));
+        due
+    }
+
     /// Nobody waited for any longer who chose a password and signed in since, or whose time to is
     /// over. The media server names another moment for a sign-in and none for a wrong password;
     /// where it does not say when anybody was in, only the time counts.
     async fn settled(&mut self) -> Result<(), Short> {
         for one in self.waiting.settling.clone() {
-            if self.is_uncertain(&one.token) {
+            if self.is_uncertain(&one.token) || self.known.spares(&one.account) {
                 continue;
             }
             let over = self.now.saturating_sub(one.at) >= self.settling()
@@ -477,8 +501,9 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
     /// administrator meanwhile is not written and waits until it is none.
     ///
     /// Where a code ended and nobody chose a password, the account stays as it is: no password
-    /// opens it, and wrong ones that were counted would end the session that goes on. The number
-    /// it allowed stays on record for its next invitation.
+    /// opens it, and wrong ones that were counted would end the session that goes on. Where the
+    /// server put back what was there before, it is shut once more first. The number it allowed
+    /// stays on record for its next invitation.
     async fn put_back(&mut self, wait: &Wait, claimed: bool) -> Result<(), Short> {
         let read = match self.server.account_of(&wait.account).await {
             Ok(read) => read,
@@ -498,6 +523,9 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
                 return Ok(());
             }
             if wait.ended.is_some() && !claimed {
+                if !account.disabled && !self.dialect.is_shut(&account.policy) {
+                    return self.shut(wait).await;
+                }
                 return self
                     .noted(self.waiting.clone().owing(&wait.token, self.now))
                     .await;

@@ -169,24 +169,9 @@ impl Declining for Holding {
     }
 
     async fn claim(&self, secret: &str, password: &str) -> Result<Claiming, Failure> {
-        Ok(
-            match claimed(
-                self.0.clone(),
-                ChosenAt::Contract,
-                (secret.to_owned(), password.to_owned()),
-            )
-            .await
-            {
-                Chosen::Claimed => Claiming::Claimed,
-                Chosen::ClaimedNotAlone => Claiming::ClaimedNotAlone,
-                Chosen::Unsure { .. } => Claiming::NotCertain,
-                Chosen::Earlier => Claiming::Earlier,
-                Chosen::Used => Claiming::Used,
-                Chosen::NotOpen => Claiming::NotOpen,
-                Chosen::TooShort(least) => Claiming::TooShort { least },
-                Chosen::Unchanged => Claiming::Unchanged,
-            },
-        )
+        let words = (secret.to_owned(), password.to_owned());
+        let came = claimed(self.0.clone(), ChosenAt::Contract, words).await;
+        Ok(told(came, lemonfiber_decline::MINOR))
     }
 
     async fn claims(&self) -> Result<Made, Failure> {
@@ -241,6 +226,26 @@ impl Declining for Holding {
             Some(server) => server.reached().await,
             None => Reaching::Unheld,
         })
+    }
+}
+
+/// The minor of `invite.decline` that says of a password whether it is certain, whether a device
+/// signed in before may still be and whether an earlier one counts.
+const CERTAINTY_FROM: u32 = 3;
+
+/// What `came` of choosing a password in the words of the contract's minor `minor`, so a core that
+/// knows no newer one can read them.
+const fn told(came: Chosen, minor: u32) -> Claiming {
+    let knows = minor >= CERTAINTY_FROM;
+    match came {
+        Chosen::ClaimedNotAlone if knows => Claiming::ClaimedNotAlone,
+        Chosen::Unsure { .. } if knows => Claiming::NotCertain,
+        Chosen::Earlier if knows => Claiming::Earlier,
+        Chosen::Claimed | Chosen::ClaimedNotAlone => Claiming::Claimed,
+        Chosen::Used | Chosen::Unsure { .. } | Chosen::Earlier => Claiming::Used,
+        Chosen::NotOpen => Claiming::NotOpen,
+        Chosen::TooShort(least) => Claiming::TooShort { least },
+        Chosen::Unchanged => Claiming::Unchanged,
     }
 }
 
@@ -315,9 +320,14 @@ const fn untold(why: Untold) -> LockUntold {
     }
 }
 
+/// Said once that the directory of the records cannot be synced.
+static UNSYNCED: std::sync::Once = std::sync::Once::new();
+
 /// Write `text` to the file `name` in `config`, whole, from a copy made afresh and
 /// readable by the service's own user alone, so a copy left behind lends it neither its
-/// permissions nor a link, and a reader never sees half of one. It is there after a power cut too.
+/// permissions nor a link, and a reader never sees half of one. It is there after a power cut too,
+/// where the directory can be synced: on some network shares it cannot, and the file stands all the
+/// same.
 ///
 /// # Errors
 ///
@@ -342,7 +352,15 @@ pub(crate) async fn replaced(config: &Path, name: &str, text: &str) -> std::io::
         out.write_all(text.as_bytes())?;
         out.sync_all()?;
         std::fs::rename(&writing, &record)?;
-        std::fs::File::open(&config)?.sync_all()
+        if let Err(why) = std::fs::File::open(&config).and_then(|held| held.sync_all()) {
+            UNSYNCED.call_once(|| {
+                eprintln!(
+                    "decline: the directory of the records cannot be synced, so a power cut may \
+                     lose the last one written: {why}"
+                );
+            });
+        }
+        Ok(())
     })
     .await
     .map_err(std::io::Error::other)?

@@ -126,6 +126,7 @@ impl House {
             lapses: (!books.lapses_unread).then_some(&books.lapses),
             claims: &books.claims,
             locks: &books.locks,
+            spared: books.spared,
         };
         passed(now, &known, waiting, (self, dialect), self).await
     }
@@ -203,6 +204,7 @@ struct Books {
     lapses_unread: bool,
     claims: Claims,
     locks: Locks,
+    spared: Option<&'static str>,
 }
 
 fn invitation(secret: &str, code: bool) -> Invitation {

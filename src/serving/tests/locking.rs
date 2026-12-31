@@ -103,6 +103,9 @@ async fn an_account_the_server_locked_is_held_and_let_in_again_after_a_quarter_o
 
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
     assert!(matches!(standing(&config), Some(Standing::Held(_))));
+    assert!(policy
+        .lock()
+        .is_ok_and(|policy| { policy.get("AuthenticationProviderId") == Some(&json!(OWN)) }));
     assert_eq!(looked(&service, at + 15 * 60 + 10).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::Lifted));
     assert!(policy.lock().is_ok_and(|policy| {
@@ -533,4 +536,28 @@ fn each_account_and_entry_a_look_met_is_said_once() {
     assert!(passed_by(&met, &let_again)
         .iter()
         .all(|line| line.contains("ana") && line.contains("again")));
+}
+
+/// Every write is a whole new file, synced to the disk, and a server can be away for days.
+#[tokio::test]
+async fn a_silent_server_has_the_record_of_locks_written_once() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let config = Config::new("locked-silent-once");
+    config.write(File::Key, "the-key\n");
+    config.write(File::Pins, &format!("{}\n", "ab".repeat(32)));
+    let silent = service(&config, NOWHERE, Limit::standard());
+    let file = || {
+        let read = std::fs::metadata(config.0.join(File::Locks.name()));
+        read.map(|one| (one.ino(), one.mtime_nsec())).ok()
+    };
+    let at = now();
+    assert_eq!(looked(&silent, at).await, Err(Short::Silent));
+    let first = file();
+    assert!(first.is_some());
+
+    assert_eq!(looked(&silent, at + 10).await, Err(Short::Silent));
+
+    assert_eq!(file(), first);
+    assert_eq!(unlooked(&config), Some(at));
 }

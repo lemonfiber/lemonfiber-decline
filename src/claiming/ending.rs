@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::Person;
+use super::{Others, Person};
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
 
@@ -27,12 +27,13 @@ const AT_MOST: Duration = Duration::from_secs(45);
 
 /// Whether no session from before `chosen` was set is left on the account of `invitation`, which
 /// signs in as `name`: nothing was listed, the password was set once more, and nothing is listed
-/// still. Not where the server would not say, or went on listing one.
+/// still. Not where the server would not say, or went on listing one. The `others` are looked
+/// after before each password.
 pub(super) async fn ended(
     name: &str,
     invitation: &Invitation,
     chosen: &str,
-    server: &impl Person,
+    (server, others): (&impl Person, &impl Others),
 ) -> bool {
     if !server.leaves_sessions() {
         return true;
@@ -44,6 +45,7 @@ pub(super) async fn ended(
         if Instant::now() >= until {
             return false;
         }
+        others.looked_after().await;
         let Ok(nothing) = none_listed(account, server).await else {
             return false;
         };

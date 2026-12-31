@@ -34,7 +34,8 @@ changes nothing.
   set only once it opens the account and the one before it does not. Where that
   cannot be told, it says so, and the invitation stays open. Somebody who then types
   another password is told which of the two counts. The service itself goes on
-  trying for five minutes, with the password in memory alone.
+  trying, and begins no try later than five minutes after that, with the password in memory
+  alone.
 - **Declining** switches the account off and records that, which lemonfiber tells
   the operator.
 - Whoever opens an address that is not, or no longer, an open invitation gets one
@@ -44,7 +45,8 @@ For one invitation something may be sent five times a minute. What is sent for n
 invitation counts against the network address it came from, so nobody uses up
 somebody else's.
 
-**On its own, every ten seconds,** it does three things:
+**On its own, every ten seconds, also while the media server does not answer,** it does
+three things. Where a look took longer than that, the next one begins a second after it.
 
 - It looks whether somebody signed in with a one-time code. If so, the code stops
   working, and the television it was typed on stays signed in. On Jellyfin wrong passwords
@@ -90,6 +92,15 @@ The design is written up in the specification:
 [`30-repos/lemonfiber-decline.md`](https://github.com/lemonfiber/spec/blob/main/30-repos/lemonfiber-decline.md).
 
 ## Known limits
+
+A one-time code stops opening the account within fifteen seconds of its first use where the
+media server answers each request within half a second and a whole look takes no more than
+five, also while somebody else chooses a password. With a slower server, or one that does
+not answer, it stops with the first look that is answered whole.
+
+Whoever signs in with their one-time code and sets a password in the media server itself,
+before the look that ends the code, is shut out with that password too: nothing tells the two
+apart. They need a new invitation, and the page says to ask for one.
 
 After the clock is set back, the service reads the media server's whole log from that
 moment on at every look, until the clock has caught up.

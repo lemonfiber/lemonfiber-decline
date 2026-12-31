@@ -53,6 +53,12 @@ pub(crate) trait Recording {
     async fn record(&self, claims: &Claims) -> bool;
 }
 
+/// Everybody else, while one password is being chosen.
+pub(crate) trait Others {
+    /// What is due for the accounts of the others done, between two steps of a claim.
+    async fn looked_after(&self);
+}
+
 /// What came of choosing a password.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Chosen {
@@ -83,14 +89,15 @@ pub(crate) enum Chosen {
 /// account.
 ///
 /// Where one chosen before counts and a session from before that one may be open, its claim stays
-/// begun: to try it again is what ends the session.
+/// begun: to try it again is what ends the session. A claim that is begun once more keeps the
+/// moment it was first begun at, since the password may have moved from then on.
 pub(crate) async fn chosen(
     (now, by): (u64, ChosenAt),
     invitation: &Invitation,
     (interim, chosen, least): (&str, &str, u32),
     claims: Claims,
     server: &(impl Server + Person),
-    recording: &impl Recording,
+    recording: &(impl Recording + Others),
 ) -> (Chosen, Claims, bool) {
     if claims
         .of(&invitation.token)
@@ -109,7 +116,7 @@ pub(crate) async fn chosen(
         token: invitation.token.clone(),
         account: invitation.account.clone(),
         name: invitation.name.clone(),
-        at: now,
+        at: claims.of(&invitation.token).map_or(now, |one| one.at),
         by,
         finished: false,
     };
@@ -119,18 +126,19 @@ pub(crate) async fn chosen(
     }
     let earlier = claims.of(&invitation.token).is_some();
     let words = (interim, chosen);
-    let came = set(&name, invitation, words, (server, earlier)).await;
+    let came = set(&name, invitation, words, (server, recording, earlier)).await;
     let entered = !matches!(came, Set::NotTried | Set::Not(Chosen::NotOpen));
     let (came, claims) = match came {
         Set::Took => {
             let finished = begun.with(Claim {
                 finished: true,
+                at: now,
                 ..claim
             });
             if !recording.record(&finished).await {
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
             }
-            if ending::ended(&name, invitation, chosen, server).await {
+            if ending::ended(&name, invitation, chosen, (server, recording)).await {
                 return (Chosen::Claimed, finished, true);
             }
             eprintln!(
@@ -180,6 +188,21 @@ pub(crate) fn too_short(chosen: &str, least: u32) -> bool {
     u32::try_from(chosen.chars().count()).is_ok_and(|count| count < least)
 }
 
+/// Whether `password` opens the account `id`, where the server says. One it locks for that is let
+/// in again.
+pub(crate) async fn opens(
+    id: &str,
+    password: &str,
+    server: &(impl Server + Person),
+) -> Option<bool> {
+    let name = server.account(id).await.ok()??.name?;
+    let opened = proving::opens(&name, password, server).await;
+    if opened != Some(true) {
+        let _ = server.let_in(id).await;
+    }
+    opened
+}
+
 /// The name the account of `invitation` signs in under, where it can be claimed, or why it
 /// cannot.
 async fn claimable(invitation: &Invitation, server: &impl Server) -> Result<String, Chosen> {
@@ -213,17 +236,18 @@ enum Set {
 }
 
 /// `chosen` set in place of `interim` by the person who signs in as `name`, `earlier` being
-/// whether one was chosen with the invitation before and nobody saw what became of it.
+/// whether one was chosen with the invitation before and nobody saw what became of it. The
+/// `others` are looked after meanwhile.
 async fn set(
     name: &str,
     invitation: &Invitation,
     (interim, chosen): (&str, &str),
-    (server, earlier): (&(impl Server + Person), bool),
+    (server, others, earlier): (&(impl Server + Person), &impl Others, bool),
 ) -> Set {
     let words = (interim, chosen);
     let signed = match server.sign_in(name, interim).await {
         Ok(Some(signed)) => signed,
-        Ok(None) => return refused(name, invitation, words, (server, earlier)).await,
+        Ok(None) => return refused(name, invitation, words, (server, others, earlier)).await,
         Err(_) => return Set::NotTried,
     };
     if normalised(&signed.account) != normalised(&invitation.account) {
@@ -232,7 +256,7 @@ async fn set(
     }
     let said = server.choose(&signed, interim, chosen).await;
     let _ = server.sign_out(signed).await;
-    proving::proved(name, invitation, words, (server, said)).await
+    proving::proved(name, invitation, words, (server, others, said)).await
 }
 
 /// What it comes to that `interim` was refused. Nothing where the account opens to no password at
@@ -242,7 +266,7 @@ async fn refused(
     name: &str,
     invitation: &Invitation,
     words: (&str, &str),
-    (server, earlier): (&(impl Server + Person), bool),
+    (server, others, earlier): (&(impl Server + Person), &impl Others, bool),
 ) -> Set {
     let read = server.account(&invitation.account).await;
     let opens = |account: &Account| account.signed_in_by == By::Own && !account.disabled;
@@ -253,7 +277,7 @@ async fn refused(
         return Set::Not(Chosen::Used);
     }
     match proving::opens(name, words.1, server).await {
-        Some(true) => proving::proved(name, invitation, words, (server, Ok(()))).await,
+        Some(true) => proving::proved(name, invitation, words, (server, others, Ok(()))).await,
         Some(false) => {
             let _ = server.let_in(&invitation.account).await;
             Set::Not(Chosen::Earlier)

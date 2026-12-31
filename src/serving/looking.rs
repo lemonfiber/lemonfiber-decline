@@ -101,7 +101,7 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
     let waited = if service.finished(&records).await {
         match came_in(&records, server, at).await {
             Ok(()) => match super::declining::finished(&records, server, at).await {
-                Ok(()) => waited(config, server, at).await,
+                Ok(()) => waited(&records, server, (at, None)).await,
                 cut => cut,
             },
             cut => cut,
@@ -111,7 +111,10 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
     };
     if matches!(waited, Err(Short::Silent | Short::Keyless)) {
         if let Ok(locks) = records.locks().await {
-            let _ = records.keep(&locks.answered(false, at)).await;
+            let noted = locks.clone().answered(false, at);
+            if noted != locks {
+                let _ = records.keep(&noted).await;
+            }
         }
     }
     match waited {
@@ -183,9 +186,13 @@ async fn came_in(records: &Records<'_>, server: &MediaServer, at: u64) -> Result
 ///
 /// Where the table or the claims cannot be read, whose accounts these are is not known and
 /// nothing is written. The record of waiting accounts is set aside where it cannot be read,
-/// and never taken for an empty one.
-async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Short> {
-    let records = Records(config);
+/// and never taken for an empty one. The account `spared` is left alone: a password is being chosen
+/// for it.
+pub(super) async fn waited(
+    records: &Records<'_>,
+    server: &MediaServer,
+    (at, spared): (u64, Option<&str>),
+) -> Result<(), Short> {
     let (table, claims, locks) = match (
         records.table().await,
         records.claims().await,
@@ -197,7 +204,7 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
             return Ok(());
         }
     };
-    let waiting = waiting_accounts(config, at).await?;
+    let waiting = waiting_accounts(records.0, at).await?;
     let lapses = records.lapses().await.ok();
     let known = Known {
         table: &table,
@@ -205,9 +212,10 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
         lapses: lapses.as_ref(),
         claims: &claims,
         locks: &locks,
+        spared,
     };
     let server = (server, server.dialect);
-    crate::waiting::passed(at, &known, waiting, server, &records)
+    crate::waiting::passed(at, &known, waiting, server, records)
         .await
         .1
 }

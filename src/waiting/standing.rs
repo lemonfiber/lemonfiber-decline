@@ -14,6 +14,9 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
     /// that is gone or administers the server is not written.
     pub(super) async fn stood(&mut self) -> Result<(), Short> {
         for one in self.waiting.unseen.clone() {
+            if self.known.spares(&one.account) {
+                continue;
+            }
             if self.known.locks.aside(&one.account).is_none() {
                 let read = match self.server.account_of(&one.account).await {
                     Ok(read) => read.filter(|account| !account.administrator),

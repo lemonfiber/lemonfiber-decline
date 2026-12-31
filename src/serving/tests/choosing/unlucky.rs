@@ -3,17 +3,21 @@
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::Mutex;
 
 use super::super::locking::OWN;
 use super::super::now;
 use super::{with, Invited, Odd, EARLIER, INTERIM, MINE, OURS, SECRET, SET, UNCHANGED, UNSURE};
+use crate::claiming::Others as _;
 use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{File, TokenHash};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::{Declining, Waiting};
 use crate::locking::{Short, NOBODY};
-use crate::serving::choosing::again;
+use crate::serving::choosing::{again, Meanwhile};
 use crate::serving::looking::looked;
+use crate::serving::media_server;
+use crate::serving::recording::Records;
 
 const NUMBER: &str = "LoginAttemptsBeforeLockout";
 
@@ -22,6 +26,18 @@ async fn try_again(ana: &Invited, password: &str, turn: u64) {
     let words = (SECRET.to_owned(), password.to_owned());
     let by = (ChosenAt::Page, turn);
     again(ana.service.clone(), by, words, Duration::ZERO).await;
+}
+
+/// Somebody invited with a one-time code on Emby, which does what is `odd`.
+fn on_emby(name: &str, odd: Odd) -> Invited {
+    let ana = Invited::by(name, true);
+    with(&ana.house, |house| {
+        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+        house.odd = odd;
+    });
+    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
+    ana.config.write(File::Server, &server.written());
+    ana
 }
 
 fn finished(ana: &Invited) -> Option<bool> {
@@ -346,4 +362,100 @@ async fn on_emby_a_password_that_proves_itself_later_is_set_once_more() {
         assert_eq!(finished(&ana), Some(true), "{typed_another}");
         assert_eq!(ana.password(), *MINE);
     }
+}
+
+/// The answer to the change was lost, so nothing says that the password was set, and no try comes
+/// after. The page says that it counts, so it has to open the account.
+#[tokio::test]
+async fn on_emby_the_password_that_is_said_to_count_opens_the_account() {
+    let ana = on_emby("emby-counts", Odd::BesiegedUnanswered);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    assert_eq!(ana.password(), *MINE);
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+
+    assert!(ana.chooses(&OURS).await.contains(EARLIER));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert_eq!(ana.policy("LockedOutDate"), json!(0));
+    assert_eq!(ana.password(), *MINE);
+}
+
+/// The service was certain of the first password by itself just before another one is typed. Whoever
+/// types the first one again reads that the invitation was used.
+#[tokio::test]
+async fn another_password_typed_after_all_is_told_that_the_earlier_one_counts() {
+    let ana = Invited::new("after-all");
+    with(&ana.house, |house| house.odd = Odd::Besieged);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    try_again(&ana, &MINE, 1).await;
+    assert_eq!(finished(&ana), Some(true));
+
+    assert!(ana.chooses(&OURS).await.contains(EARLIER));
+    assert!(ana.chooses(&MINE).await.contains("was used already"));
+    assert_eq!(ana.password(), *MINE);
+}
+
+/// The clock ran a month ahead as the password was chosen. Every look reads the record anew, and the
+/// five minutes pass all the same.
+#[tokio::test]
+async fn a_clock_set_back_since_a_password_was_chosen_keeps_no_limit_off() {
+    let ana = Invited::new("set-back");
+    assert!(ana.chooses(&MINE).await.contains(SET));
+    let mut waiting = Waiting::read(&ana.config.read(File::Waiting)).unwrap_or_default();
+    assert!(!waiting.settling.is_empty());
+    for one in &mut waiting.settling {
+        one.at += 30 * 24 * 60 * 60;
+    }
+    ana.config.write(File::Waiting, &waiting.written());
+    let at = now();
+
+    assert_eq!(looked(&ana.service, at).await, Ok(()));
+    assert_eq!(ana.policy(NUMBER), json!(-1));
+    assert_eq!(looked(&ana.service, at + 301).await, Ok(()));
+
+    assert_eq!(ana.policy(NUMBER), json!(5));
+}
+
+/// A claim that takes long ends the used code of somebody else, leaves its own account alone, and
+/// does not ask the server at every step.
+#[tokio::test]
+async fn a_code_used_while_somebody_else_chooses_a_password_is_ended() {
+    for (chooses, provider) in [("known", OWN), ("another", NOBODY)] {
+        let ana = Invited::by(&format!("beside-{chooses}"), true);
+        with(&ana.house, |house| house.signed_in = Some(now()));
+        let server = media_server(&ana.service.settings).await;
+        assert!(server.is_some());
+        let Some(server) = server else {
+            return;
+        };
+        let records = Records(&ana.config.0);
+        let meanwhile = Meanwhile {
+            records: &records,
+            server: &server,
+            account: chooses,
+            last: Mutex::new(None),
+        };
+
+        meanwhile.looked_after().await;
+
+        assert_eq!(ana.policy("AuthenticationProviderId"), json!(provider));
+        let _ = ana.asked();
+        meanwhile.looked_after().await;
+        assert!(ana.asked().is_empty());
+    }
+}
+
+/// Somebody signed in with their code and set a password at the media server itself before the look
+/// that ends the code. No password opens the account then, and the page says whom to ask.
+#[tokio::test]
+async fn whoever_set_a_password_elsewhere_after_their_code_is_told_to_ask_for_a_new_invitation() {
+    let ana = Invited::with_a_code_used("elsewhere", now()).await;
+    with(&ana.house, |house| OURS.clone_into(&mut house.password));
+
+    let said = ana.chooses(&MINE).await;
+
+    assert!(said.contains("ask whoever sent it for a new one"), "{said}");
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
 }

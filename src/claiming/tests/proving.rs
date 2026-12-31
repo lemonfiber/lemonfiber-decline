@@ -196,3 +196,23 @@ async fn which_password_counts_is_not_said_where_the_one_typed_now_could_not_be_
 
     assert_eq!((came, finished(&claims)), (Chosen::Unchanged, Some(false)));
 }
+
+/// The password may have moved at the first of two claims nobody was certain of, so that moment is
+/// the one that is kept.
+#[tokio::test(start_paused = true)]
+async fn a_claim_that_is_begun_again_keeps_the_moment_of_the_first() {
+    let mut house = House {
+        besieged: true,
+        ..House::invited()
+    };
+    let (_, claims) = house.choose_at(1_500, &CHOSEN, Claims::default()).await;
+    house.besieged = false;
+    house.slow = Duration::from_secs(30);
+    put(&house.patience, 2);
+
+    let (came, claims) = house.choose_at(1_800, &CHOSEN, claims).await;
+
+    assert_eq!(came, Chosen::Unsure { said_yes: true });
+    let kept = claims.of(&TokenHash::of("secret"));
+    assert_eq!(kept.map(|one| (one.at, one.finished)), Some((1_500, false)));
+}

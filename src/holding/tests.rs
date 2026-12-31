@@ -5,10 +5,11 @@ use crate::formats::decline::{
     File, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
 use lemonfiber_ports::service::{
-    ActedOn, Claimed, Declinable, Declined, Declining, Failure, Invitations, KeyHeld, Lapsed,
-    LeftBecause, LockStanding, LockUntold, LocksOf, TakenBack,
+    ActedOn, Claimed, Claiming, Declinable, Declined, Declining, Failure, Invitations, KeyHeld,
+    Lapsed, LeftBecause, LockStanding, LockUntold, LocksOf, TakenBack,
 };
 
+use crate::claiming::Chosen;
 use crate::formats::server::Whose;
 use crate::serving::whose_locks;
 
@@ -677,5 +678,48 @@ async fn an_unreadable_record_of_claims_codes_or_locks_is_refused() {
 
         assert!(matches!(&refused, Some(Failure::Refused { detail, .. })
             if detail.contains(file.name())));
+    }
+}
+
+/// Some network shares let no directory be synced. The file is there all the same.
+#[tokio::test]
+async fn a_record_stands_though_its_directory_cannot_be_synced() {
+    let config = Config::new("unsynced");
+    let may = |mode| std::fs::set_permissions(&config.0, std::fs::Permissions::from_mode(mode));
+    assert!(may(0o300).is_ok());
+
+    let written = super::replaced(&config.0, "one.json", "whole").await;
+
+    assert!(may(0o700).is_ok());
+    assert!(written.is_ok(), "{written:?}");
+    let read = std::fs::read_to_string(config.0.join("one.json"));
+    assert_eq!(read.ok().as_deref(), Some("whole"));
+}
+
+/// Minor 3 brought the words for what is not certain. A core that is told of minor 2 reads none of
+/// them, and what it reads promises nothing that is not so.
+#[test]
+fn a_claim_is_answered_in_the_words_of_the_minor_that_is_declared() {
+    let unsure = Chosen::Unsure { said_yes: true };
+    for (came, older, newer) in [
+        (Chosen::Claimed, Claiming::Claimed, Claiming::Claimed),
+        (
+            Chosen::ClaimedNotAlone,
+            Claiming::Claimed,
+            Claiming::ClaimedNotAlone,
+        ),
+        (unsure, Claiming::Used, Claiming::NotCertain),
+        (Chosen::Earlier, Claiming::Used, Claiming::Earlier),
+        (Chosen::Used, Claiming::Used, Claiming::Used),
+        (Chosen::NotOpen, Claiming::NotOpen, Claiming::NotOpen),
+        (
+            Chosen::TooShort(12),
+            Claiming::TooShort { least: 12 },
+            Claiming::TooShort { least: 12 },
+        ),
+        (Chosen::Unchanged, Claiming::Unchanged, Claiming::Unchanged),
+    ] {
+        assert_eq!(super::told(came, 2), older);
+        assert_eq!(super::told(came, 3), newer);
     }
 }
