@@ -1,7 +1,7 @@
 """The service on a real media server: the page, the code, a decline, what the end of a window does to each account, and locks.
 
 Run as `live.py <10.11.11|12.4|emby> <the service's program>`. Every account is read back from the server itself."""
-import base64, hashlib, hmac, http.client, json, os, pathlib, re, secrets, signal, socket, ssl, subprocess, sys, threading, time, urllib.parse
+import base64, hashlib, hmac, http.client, json, os, pathlib, random, re, secrets, signal, socket, ssl, subprocess, sys, threading, time, urllib.parse
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from server import EMBY, JELLYFIN_10, JELLYFIN_12, Server, docker, seen, started
 
@@ -448,40 +448,54 @@ def pressed():
 
 
 def waking():
-    """Devices that were quiet for over a minute ask for something while their person chooses a password."""
-    people = []
+    """Devices that were quiet for over a minute ask for something while their person chooses a password, and beside it the same change without the check: by an administrator's key, and by the person."""
+    def with_devices(name, word):
+        return [(server.signed(name, word, device := f"{name}-{one}")[1], device) for one in range(8)]
+
+    people, bare = [], []
     for number in range(10):
-        link, code, who = invited(f"wake{number}", code=True)
-        people.append((f"wake{number}", link, code, [server.signed(f"wake{number}", code, f"device{one}")[1] for one in range(8)]))
-    by_hand = []
-    for number in range(10):
-        who = server.made(f"bare{number}", word := fresh())
-        by_hand.append((f"bare{number}", who, word, [server.signed(f"bare{number}", word, f"device{one}")[1] for one in range(8)]))
+        link, code, who = invited(name := f"wake{number}", code=True)
+        people.append((name, link, code, with_devices(name, code)))
+    for number in range(20):
+        who = server.made(name := f"bare{number}", word := fresh())
+        bare.append((name, who, word, with_devices(name, word)))
     time.sleep(75)
 
-    def woken(tokens, act):
-        def asks(token, late):
-            time.sleep(late)
-            alive(token)
+    def woken(devices, within, act):
+        """What `act` answers, each device asking once within `within` seconds of it, before or after it reaches the server."""
+        start = threading.Barrier(len(devices) + 1)
 
-        threads = [threading.Thread(target=asks, args=(token, number * 0.02)) for number, token in enumerate(tokens) if token]
+        def asks(token, device):
+            start.wait()
+            time.sleep(random.uniform(0, within))
+            server.call("/Sessions/Capabilities/Full", "POST", {}, token=token, device=device)
+
+        threads = [threading.Thread(target=asks, args=one) for one in devices]
         for one in threads:
             one.start()
+        start.wait()
+        time.sleep(random.uniform(0, within / 2))
         came = act()
         for one in threads:
             one.join()
         time.sleep(1)
         return came
 
-    undone = 0
-    for name, who, word, tokens in by_hand:
-        own = server.signed(name, word, "choosing")[1]
-        woken(tokens, lambda: server.call(f"/Users/{who}/Password", "POST", {"CurrentPw": word, "NewPw": fresh()}, token=own, device="choosing"))
-        undone += opens(name, word)
-    seen("of 10 passwords set by hand as the person, the old one opened after", undone)
+    undone = {"key": 0, "person": 0}
+    for number, (name, who, word, devices) in enumerate(bare):
+        chosen = fresh()
+        if number % 2:
+            woken(devices, 0.03, lambda: server.word(who, chosen))
+        else:
+            own = server.signed(name, word, "choosing")[1]
+            woken(devices, 0.03, lambda: server.call(f"/Users/{who}/Password", "POST", {"CurrentPw": word, "NewPw": chosen}, token=own, device="choosing"))
+        undone["key" if number % 2 else "person"] += opens(name, word)
+    seen("the old password opened after, of 10 changes by a key and 10 by the person", undone)
+    if NATIVE == "jellyfin":
+        held("the devices of this case do undo a change that nobody looks after", sum(undone.values()) > 0, undone)
     came = []
-    for name, link, code, tokens in people:
-        said = woken(tokens, lambda: page(link, "/password", {"password": (chosen := fresh()), "again": chosen})[1])
+    for name, link, code, devices in people:
+        said = woken(devices, 0.6, lambda: page(link, "/password", {"password": (chosen := fresh()), "again": chosen})[1])
         came.append((said, opens(name, SECRETS[-1]), opens(name, code)))
     held("a password chosen while quiet devices wake opens every account, and the old one none", all(one == ("Your password is set", True, False) for one in came), came)
 
