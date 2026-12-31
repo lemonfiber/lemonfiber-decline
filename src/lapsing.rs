@@ -130,17 +130,21 @@ where
         let known = waiting.closes(&invitation.token).is_some();
         let mut came = Came::Later;
         for _ in 0..TRIES {
-            came = taken_back(
+            let tried = taken_back(
                 now,
                 invitation,
                 server,
                 (&mut waiting, noting),
                 &reread,
                 taking,
-            )
-            .await;
-            if !matches!(came, Came::Undone(_)) {
-                break;
+            );
+            match tried.await {
+                Came::Undone(closed) => came = Came::Undone(closed),
+                Came::Done(outcome) => {
+                    came = Came::Done(outcome);
+                    break;
+                }
+                Came::Later => break,
             }
         }
         match came {

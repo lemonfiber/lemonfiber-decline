@@ -76,3 +76,16 @@ async fn where_neither_password_opens_the_account_nothing_is_said_to_be_unchange
 
     assert_eq!((came, finished(&claims)), (Chosen::Unsure, Some(false)));
 }
+
+/// Both open it, so that the chosen one does nothing was not seen either.
+#[tokio::test(start_paused = true)]
+async fn where_both_passwords_open_the_account_nothing_is_said_to_be_unchanged() {
+    let house = House {
+        both: true,
+        ..House::invited()
+    };
+
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!((came, finished(&claims)), (Chosen::Unsure, Some(false)));
+}

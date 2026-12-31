@@ -19,6 +19,10 @@ struct Fake {
     writing: Result<(), Silent>,
     /// Whether it does what it is asked, and not only says so.
     does: bool,
+    /// Whether it says nothing any more once it was asked to write.
+    falls_silent: bool,
+    /// Whether what is noted can be written down.
+    notes: bool,
     written: Mutex<Vec<String>>,
     noted: Mutex<Vec<Waiting>>,
 }
@@ -40,6 +44,8 @@ impl Fake {
             claimed: Ok(false),
             writing: Ok(()),
             does: true,
+            falls_silent: false,
+            notes: true,
             written: Mutex::new(Vec::new()),
             noted: Mutex::new(Vec::new()),
         }
@@ -68,6 +74,9 @@ impl Server for Fake {
     }
 
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
+        if self.falls_silent && !self.written().is_empty() {
+            return Err(Silent);
+        }
         let did = |what: &str| {
             self.does && self.writing.is_ok() && self.written().iter().any(|one| one == what)
         };
@@ -106,7 +115,7 @@ impl Noting for Fake {
         self.noted
             .lock()
             .map(|mut noted| noted.push(waiting.clone()))
-            .is_ok()
+            .is_ok_and(|()| self.notes)
     }
 }
 
@@ -604,5 +613,25 @@ async fn an_invitation_that_is_being_declined_is_left_to_that() {
     });
 
     assert_eq!(passes(&server, &waiting).await, None);
+    assert!(server.written().is_empty());
+}
+
+/// Whether it is gone is not known, so nothing says that it is.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_cannot_be_read_back_is_not_recorded() {
+    let mut server = Fake::untouched();
+    server.falls_silent = true;
+
+    assert_eq!(passes(&server, &Waiting::default()).await, None);
+    assert_eq!(server.written(), ["remove 8c7a"]);
+}
+
+/// What is not noted is not done: a later pass could not tell who closed the account.
+#[tokio::test]
+async fn an_account_is_not_written_where_that_cannot_be_noted() {
+    let mut server = Fake::untouched();
+    server.notes = false;
+
+    assert_eq!(passes(&server, &Waiting::default()).await, None);
     assert!(server.written().is_empty());
 }

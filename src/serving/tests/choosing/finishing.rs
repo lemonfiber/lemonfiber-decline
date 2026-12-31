@@ -55,19 +55,19 @@ async fn a_decline_that_was_cut_off_is_finished_at_the_next_look() {
     }
 }
 
-/// A decline is finished once the media server and the disk let it be, and is no decline where
-/// the media server did not take it.
+/// A decline is finished once the media server and the disk let it be. Where the media server
+/// falls silent as the account is switched off, it is noted, and the page says that it is not
+/// certain.
 #[tokio::test]
 async fn a_decline_waits_for_a_server_and_a_record_that_take_it() {
     let ana = Invited::new("held-decline");
     let decline = format!("/invitation/{SECRET}/decline");
     with(&ana.house, |house| house.silent_after = 1);
     let (_, said, _) = ana.sends(&decline, "x=1", false).await;
-    assert!(said.contains("Nothing was declined."));
+    assert!(said.contains("It is not certain that your account is closed"));
     let waiting = Waiting::read(&ana.config.read(File::Waiting));
-    assert!(waiting.is_ok_and(|waiting| waiting.declining.is_empty()));
+    assert!(waiting.is_ok_and(|waiting| waiting.declining.len() == 1));
 
-    ana.config.write(File::Waiting, &declining(&ana).written());
     assert_eq!(looked(&ana.service, now()).await, Err(Short::Silent));
     let _ = ana.asked();
     assert_eq!(looked(&ana.service, now()).await, Err(Short::Silent));

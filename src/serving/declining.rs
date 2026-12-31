@@ -122,8 +122,8 @@ pub(super) async fn finished(
     Ok(())
 }
 
-/// Whether the account `id` is seen to be off on `server`, switched off where it was on. One the server
-/// holds no more is, and an administrator's is left as it is.
+/// Whether the account `id` is seen to be off on `server`, switched off where it was on. One the
+/// server holds no more is, and an administrator's is left as it is.
 async fn off(id: &str, server: &MediaServer) -> Result<bool, Short> {
     let account = match server.account_of(id).await {
         Ok(account) => account,

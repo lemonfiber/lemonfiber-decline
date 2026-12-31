@@ -49,6 +49,8 @@ struct House {
     late: Mutex<usize>,
     /// How many wrong passwords are left until the server locks the account.
     patience: Mutex<usize>,
+    /// Whether the password from before opens the account beside the one that was set.
+    both: bool,
     happened: Mutex<Vec<String>>,
 }
 
@@ -75,6 +77,7 @@ impl House {
             undone: Mutex::new(0),
             late: Mutex::new(0),
             patience: Mutex::new(usize::MAX),
+            both: false,
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -179,7 +182,8 @@ impl Person for House {
         if *patience == 0 {
             return Err(Not::Given);
         }
-        let right = name == "ana" && password == self.password();
+        let opens = password == self.password() || (self.both && password == *INTERIM);
+        let right = name == "ana" && opens;
         if !right {
             *patience -= 1;
         }
@@ -197,7 +201,7 @@ impl Person for House {
         }
         match self.change {
             Change::Made | Change::MadeOnce | Change::MadeThenShut | Change::MadeUnanswered => {
-                put(&self.password, chosen.to_owned())
+                put(&self.password, chosen.to_owned());
             }
             Change::RefusedThenGone => put(&self.gone, true),
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
