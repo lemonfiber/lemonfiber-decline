@@ -44,7 +44,8 @@ somebody else's.
 
 - It looks whether somebody signed in with a one-time code. If so, the code stops
   working, and the television it was typed on stays signed in. While an invitation
-  is open, wrong passwords lock nothing, so nobody can keep the invited person out.
+  is open, and for a quarter of an hour after its password was chosen, wrong passwords lock
+  nothing, so nobody can keep the invited person out. On Emby a lock is lifted within ten seconds.
   When it takes an invitation with a code from lemonfiber, it first reads when
   somebody was last in that account, and any other moment named later is the code
   being used. While the media server does not answer, it takes no such invitation.

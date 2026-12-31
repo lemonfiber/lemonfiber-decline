@@ -14,6 +14,8 @@ use crate::formats::decline::Invitation;
 use crate::locking::Not;
 use crate::media::{normalised, By, Server};
 
+mod ending;
+
 /// Somebody signed in to their own account.
 pub(crate) struct SignedIn {
     /// The media server's identifier for the account that opened.
@@ -33,6 +35,15 @@ pub(crate) trait Person {
 
     /// End the session.
     async fn sign_out(&self, signed: SignedIn) -> Result<(), Not>;
+
+    /// Whether a session opened with the password an account had before can outlive a new one.
+    fn leaves_sessions(&self) -> bool;
+
+    /// How many sessions of `account` are open.
+    async fn sessions(&self, account: &str) -> Result<usize, Not>;
+
+    /// Let `account` in again where the server locked it for wrong passwords.
+    async fn let_in(&self, account: &str) -> Result<(), Not>;
 }
 
 /// Where the record of claims is kept.
@@ -96,6 +107,12 @@ pub(crate) async fn chosen(
             });
             if !recording.record(&finished).await {
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
+            }
+            if !ending::ended(&name, invitation, chosen, server).await {
+                eprintln!(
+                    "decline: a password was chosen, and a device signed in with the one before it \
+                     may still be; setting another in the media server ends that"
+                );
             }
             (Chosen::Claimed, finished)
         }

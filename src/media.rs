@@ -11,10 +11,11 @@ use lemonfiber_pinned::Https;
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use crate::claiming::{Person, SignedIn};
 use crate::formats::decline::Key;
 use crate::formats::server::Dialect;
 use crate::locking::{nobody, Entry, Locking, Not};
+
+mod person;
 
 /// Who signs an account in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,15 +131,6 @@ const OWN_PROVIDERS: [&str; 2] = [
     "Emby.Server.Implementations.Library.DefaultAuthenticationProvider",
 ];
 
-/// The header Emby reads who is signing in from.
-const EMBY_SIGNING_IN: &str = "X-Emby-Authorization";
-
-/// The header Emby reads a session's token from.
-const EMBY_TOKEN: &str = "X-Emby-Token";
-
-/// What the service calls itself where it signs in as somebody.
-const AS_THE_PERSON: &str = "lemonfiber-invitation";
-
 impl MediaServer {
     /// The header every call carries: the one scheme every supported line accepts.
     fn authorisation(&self) -> String {
@@ -231,34 +223,6 @@ impl MediaServer {
         Ok(oldest.last().and_then(dated).is_some_and(|at| at < since))
     }
 
-    /// `body` posted to `path` as somebody signed in with `token`, or as nobody yet.
-    fn as_the_person(
-        &self,
-        path: &str,
-        token: Option<&str>,
-        body: &Value,
-    ) -> Result<reqwest::RequestBuilder, Not> {
-        let asked = self.client.post(self.at(path)?).json(body);
-        let version = env!("CARGO_PKG_VERSION");
-        let named = format!(
-            "Client=\"{AS_THE_PERSON}\", Device=\"{AS_THE_PERSON}\", \
-             DeviceId=\"{AS_THE_PERSON}\", Version=\"{version}\""
-        );
-        Ok(match (self.dialect, token) {
-            (Dialect::Jellyfin, None) => {
-                asked.header("Authorization", format!("MediaBrowser {named}"))
-            }
-            (Dialect::Jellyfin, Some(token)) => asked.header(
-                "Authorization",
-                format!("MediaBrowser {named}, Token=\"{token}\""),
-            ),
-            (Dialect::Emby, None) => asked.header(EMBY_SIGNING_IN, format!("Emby {named}")),
-            (Dialect::Emby, Some(token)) => asked
-                .header(EMBY_SIGNING_IN, format!("Emby {named}"))
-                .header(EMBY_TOKEN, token),
-        })
-    }
-
     /// The account `id`, and why there is none to read where there is not.
     async fn read(&self, id: &str) -> Result<Option<Account>, Not> {
         let Some(user) = self.get(&format!("/Users/{id}"), &[]).await? else {
@@ -328,52 +292,6 @@ impl Server for MediaServer {
             .await
             .map_err(|_| Silent)?;
         Ok(succeeded(&answer)?)
-    }
-}
-
-impl Person for MediaServer {
-    async fn sign_in(&self, name: &str, password: &str) -> Result<Option<SignedIn>, Not> {
-        let who = serde_json::json!({ "Username": name, "Pw": password });
-        let answer = self
-            .as_the_person("/Users/AuthenticateByName", None, &who)?
-            .send()
-            .await
-            .map_err(|_| Not::Answered)?;
-        if answer.status() == StatusCode::UNAUTHORIZED {
-            return Ok(None);
-        }
-        succeeded(&answer)?;
-        let opened: Value = answer.json().await.map_err(|_| Not::Given)?;
-        let said = |at: &str| {
-            opened
-                .pointer(at)
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        match (said("/User/Id"), said("/AccessToken")) {
-            (Some(account), Some(token)) => Ok(Some(SignedIn { account, token })),
-            _ => Err(Not::Given),
-        }
-    }
-
-    async fn choose(&self, signed: &SignedIn, current: &str, chosen: &str) -> Result<(), Not> {
-        let path = format!("/Users/{}/Password", signed.account);
-        let words = serde_json::json!({ "CurrentPw": current, "NewPw": chosen });
-        let answer = self
-            .as_the_person(&path, Some(&signed.token), &words)?
-            .send()
-            .await
-            .map_err(|_| Not::Answered)?;
-        succeeded(&answer)
-    }
-
-    async fn sign_out(&self, signed: SignedIn) -> Result<(), Not> {
-        let answer = self
-            .as_the_person("/Sessions/Logout", Some(&signed.token), &Value::Null)?
-            .send()
-            .await
-            .map_err(|_| Not::Answered)?;
-        succeeded(&answer)
     }
 }
 

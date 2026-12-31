@@ -16,6 +16,7 @@ use crate::media::{Account, By, Server, Silent};
 use crate::policy::{ALLOWED, ANY_NUMBER, DISABLED, PROVIDER};
 
 mod numbers;
+mod settling;
 
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
 const ISSUED: u64 = 1_000;
@@ -245,12 +246,17 @@ impl Books {
         }
     }
 
-    fn claimed(mut self) -> Self {
+    /// Its person chose a password a quarter of an hour ago.
+    fn claimed(self) -> Self {
+        self.claimed_at(NOW - 15 * 60)
+    }
+
+    fn claimed_at(mut self, at: u64) -> Self {
         self.claims = self.claims.with(Claim {
             token: TokenHash::of("secret"),
             account: "known".to_owned(),
             name: "Ana".to_owned(),
-            at: NOW,
+            at,
             by: ChosenAt::Page,
             finished: true,
         });

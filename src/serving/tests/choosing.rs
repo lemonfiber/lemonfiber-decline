@@ -208,6 +208,7 @@ fn keeping(house: &House) -> Router {
         .route("/Users/{id}/Password", post(chooses))
         .route("/Users/AuthenticateByName", post(signs_in))
         .route("/Sessions/Logout", post(signs_out))
+        .route("/Sessions", get(|| async { Json(json!([])) }))
         .route("/System/ActivityLog/Entries", get(logged))
         .with_state(house.clone())
 }
@@ -339,6 +340,15 @@ impl Invited {
         with(&self.house, |house| std::mem::take(&mut house.asked))
     }
 
+    /// Wrong passwords lock the account for nobody right after its password was chosen, and do
+    /// again a quarter of an hour later.
+    async fn settles(&self) {
+        const NUMBER: &str = "LoginAttemptsBeforeLockout";
+        assert_eq!(self.policy(NUMBER), json!(-1));
+        assert_eq!(looked(&self.service, now() + 901).await, Ok(()));
+        assert_eq!(self.policy(NUMBER), json!(5));
+    }
+
     fn claims(&self) -> Claims {
         Claims::read(&self.config.read(File::Claims)).unwrap_or_default()
     }
@@ -358,7 +368,7 @@ async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
 
     assert!(said.contains(SET), "{said}");
     assert_eq!(ana.password(), *MINE);
-    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+    ana.settles().await;
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
@@ -444,7 +454,7 @@ async fn a_code_used_on_a_television_ends_and_the_link_still_takes_a_password() 
 
     assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
-    assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
+    ana.settles().await;
 }
 
 /// The one who used the code and never chose a password keeps what they have, and the code

@@ -36,6 +36,9 @@ struct House {
     password: Mutex<String>,
     gone: Mutex<bool>,
     records: Mutex<usize>,
+    /// How many sessions each look finds from the last on, nothing where the server ends every
+    /// one itself.
+    open: Mutex<Option<Vec<Result<usize, Not>>>>,
     happened: Mutex<Vec<String>>,
 }
 
@@ -57,6 +60,7 @@ impl House {
             password: Mutex::new(String::clone(&INTERIM)),
             gone: Mutex::new(false),
             records: Mutex::new(usize::MAX),
+            open: Mutex::new(None),
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -178,6 +182,21 @@ impl Person for House {
         self.note("signed out");
         Ok(())
     }
+
+    fn leaves_sessions(&self) -> bool {
+        self.open.lock().is_ok_and(|open| open.is_some())
+    }
+
+    async fn sessions(&self, account: &str) -> Result<usize, Not> {
+        self.note(&format!("looked at {account}"));
+        let mut open = self.open.lock().map_err(|_| Not::Answered)?;
+        open.as_mut().and_then(Vec::pop).unwrap_or(Ok(0))
+    }
+
+    async fn let_in(&self, account: &str) -> Result<(), Not> {
+        self.note(&format!("let in {account}"));
+        Ok(())
+    }
 }
 
 impl Recording for House {
@@ -197,6 +216,8 @@ impl Recording for House {
         true
     }
 }
+
+mod sessions;
 
 fn finished(claims: &Claims) -> Option<bool> {
     claims.of(&TokenHash::of("secret")).map(|one| one.finished)

@@ -176,9 +176,9 @@ def the_page():
     again = page(secret, "/password", {"password": fresh(), "again": SECRETS[-1]})
     held("the link is used after it", "used already" in again[1], again[1])
     held("the link's form is gone", "<form" not in page(secret)[3])
+    time.sleep(12)
     after = policy(who)
-    until(lambda: policy(who).get("LoginAttemptsBeforeLockout") != -1)
-    after = policy(who)
+    held("wrong passwords lock nothing right after", NATIVE == "emby" or after.get("LoginAttemptsBeforeLockout") == -1, after.get("LoginAttemptsBeforeLockout"))
     seen("policy fields that differ after it all", {k: (before.get(k), after.get(k)) for k in sorted(set(before) | set(after)) if before.get(k) != after.get(k)})
     line = http.client.HTTPConnection("127.0.0.1", 8080, timeout=20)
     line.request("GET", "/decline/" + fresh())
@@ -311,7 +311,7 @@ def lapsed():
     chose, _, theirs = invited("pia", window=window)
     chosen = fresh()
     page(chose, "/password", {"password": chosen, "again": chosen})
-    until(lambda: policy(theirs).get("LoginAttemptsBeforeLockout") != -1)
+    time.sleep(12)
     before = {who: whole(who) for who in (beside, theirs)}
     links = [secret, used]
     for name, who in (("mia", hers), ("noa", been)):
@@ -361,12 +361,19 @@ def numbered():
         elif how == "declined":
             page(link, "/decline", {"x": "1"})
     recent = ("LastLoginDate", "LastActivityDate", "Policy.AuthenticationProviderId" if NATIVE == "emby" else "")
-    for name, (number, how, who, before, _) in ended.items():
-        off = {} if how == "claimed" else {"Policy.IsDisabled": (False, True)}
-        until(lambda: differing(before, whole(who), recent) == off, 90)
-        time.sleep(11)
-        left = differing(before, whole(who), recent)
-        held(f"{name}: the number it had is there again and nothing else changed", left == off, (left, policy(who).get("LoginAttemptsBeforeLockout")))
+
+    def there_again(way):
+        for name, (number, how, who, before, _) in ended.items():
+            if (how == "claimed") != way:
+                continue
+            off = {} if way else {"Policy.IsDisabled": (False, True)}
+            until(lambda: differing(before, whole(who), recent) == off, 1000 if way else 90)
+            time.sleep(11)
+            left = differing(before, whole(who), recent)
+            held(f"{name}: the number it had is there again and nothing else changed", left == off, (left, policy(who).get("LoginAttemptsBeforeLockout")))
+
+    there_again(False)
+    return lambda: there_again(True)
 
 
 def taken_up_again():
@@ -386,16 +393,19 @@ def taken_up_again():
     link = offered("uma", who, word, keep=True)
     time.sleep(12)
     page(link, "/password", {"password": (chosen := fresh()), "again": chosen})
-    until(lambda: policy(who).get("LoginAttemptsBeforeLockout") == 7)
-    held("one offered again after an unfinished invitation has the number from before the first", policy(who).get("LoginAttemptsBeforeLockout") == 7 and opens("uma", chosen), policy(who).get("LoginAttemptsBeforeLockout"))
+
+    def seven():
+        until(lambda: policy(who).get("LoginAttemptsBeforeLockout") == 7, 1000)
+        held("one offered again after an unfinished invitation has the number from before the first", policy(who).get("LoginAttemptsBeforeLockout") == 7 and opens("uma", chosen), policy(who).get("LoginAttemptsBeforeLockout"))
+
+    return seven
 
 
-def pressed():
-    """Others sign in with the one-time code all the while its person chooses a password."""
-    came = dict.fromkeys(("the code opens it", "the chosen password does not", "a session of the code goes on", "the page did not say it is set"), 0)
-    wrong, calls = [], 0
-    for number in range(12):
-        name = f"press{number}"
+def pressing(prefix, callers, most, stubborn):
+    """What came of choosing while `callers` sign in with the code, each until it is refused, or on and on where `stubborn`."""
+    found, calls = [], 0
+    for number in range(most):
+        name = f"{prefix}{number}"
         link, code, who = invited(name, code=True)
         going, sessions = threading.Event(), []
         going.set()
@@ -403,24 +413,49 @@ def pressed():
         def calling(device):
             while going.is_set():
                 token = server.signed(name, code, device)[1]
-                token and sessions.append(token)
+                if token:
+                    sessions.append(token)
+                elif not stubborn:
+                    return
 
-        callers = [threading.Thread(target=calling, args=(f"caller{one}",)) for one in range(6)]
-        for one in callers:
+        threads = [threading.Thread(target=calling, args=(f"caller{one}",)) for one in range(callers)]
+        for one in threads:
             one.start()
         time.sleep(0.5 + number % 4)
         said = page(link, "/password", {"password": (chosen := fresh()), "again": chosen})[1]
         time.sleep(1)
         going.clear()
-        for one in callers:
+        for one in threads:
             one.join()
         calls += len(sessions)
-        found = {"the code opens it": opens(name, code), "the chosen password does not": not opens(name, chosen), "a session of the code goes on": any(alive(token) for token in sessions[-40:]), "the page did not say it is set": said != "Your password is set"}
-        for what, so in found.items():
-            came[what] += so
-        any(found.values()) and wrong.append((number, said, [what for what, so in found.items() if so]))
-    seen("of 12 accounts, and the sign-ins with the code that worked", (came, calls))
-    held("a password chosen while others sign in with the code is the only one, and ends their sessions", not wrong, wrong)
+        status, answer = server.call("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": chosen}, device="other")
+        opened = isinstance(answer, dict) and bool(answer.get("AccessToken"))
+        took = 0 if opened else until(lambda: opens(name, chosen), 60)
+        found.append({"said": said, "status": status, "opens after": took, "code": opens(name, code), "sessions": sum(alive(token) for token in sessions)})
+    seen(f"{prefix}: sign-ins with the code, and what came of each choice", (calls, found))
+    return found
+
+
+def pressed():
+    """Others sign in with the one-time code all the while its person chooses a password."""
+    for prefix, callers, most, stubborn in (("press", 3, 20, False), ("harass", 6, 8, True)):
+        found = pressing(prefix, callers, most, stubborn)
+        held(f"{prefix}: the code opens none any more", not any(one["code"] for one in found))
+        held(f"{prefix}: no session of the code goes on", not any(one["sessions"] for one in found))
+        late = 25 if stubborn and NATIVE == "emby" else 0
+        held(f"{prefix}: the chosen password opens every one", all(one["said"] == "Your password is set" and one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
+
+
+def beside():
+    """What ends the sessions of one person leaves somebody else on the same device signed in."""
+    names = {name: fresh() for name in ("ben", "bea")}
+    who = {name: server.made(name, word) for name, word in names.items()}
+    tokens = {name: server.signed(name, word, "television")[1] for name, word in names.items()}
+    own = server.signed("ben", names["ben"], "choosing")[1]
+    status = server.call(f"/Users/{who['ben']}/Password", "POST", {"CurrentPw": names["ben"], "NewPw": names["ben"]}, token=own, device="choosing")[0]
+    left = {name: alive(token) for name, token in tokens.items()}
+    seen("the same password set once more", (status, left, alive(own)))
+    held("the same password set once more ends nobody else's session on that device", left["bea"], left)
 
 
 def shut(name):
@@ -492,7 +527,13 @@ def main():
             held(case.__name__, False, repr(why))
     service = stopped(service)
     only = {"pressed": pressed}.get(sys.argv[3]) if len(sys.argv) > 3 else None
-    for case in (only,) if only else {"10.11.11": (pressed, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, lapsed, numbered)}[KIND]:
+    later, cases = [], (only,) if only else {"10.11.11": (pressed, beside, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, beside, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, beside, lapsed, numbered)}[KIND]
+    for case in cases:
+        try:
+            later.append(case())
+        except Exception as why:
+            held("a case that ran to its end", False, repr(why))
+    for case in filter(callable, later):
         try:
             case()
         except Exception as why:

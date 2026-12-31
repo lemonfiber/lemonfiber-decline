@@ -99,6 +99,17 @@ impl Dialect {
         }
     }
 
+    /// Whether the server itself locked the account of `policy` for wrong passwords, where it says
+    /// so apart from an account that is switched off. It may say so after the lock is over.
+    pub(crate) fn is_locked(self, policy: &Value) -> bool {
+        match self {
+            Self::Jellyfin => false,
+            Self::Emby => {
+                number(policy, LOCKED_AT).is_some_and(|at| at != 0 && at != LOCKED_FOR_GOOD)
+            }
+        }
+    }
+
     /// `policy` with no password opening the account. A session that is open goes on.
     pub(crate) fn shut(self, policy: Value) -> Value {
         match self {

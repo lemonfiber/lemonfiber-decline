@@ -2,8 +2,10 @@
 //!
 //! Wrong passwords somebody offers lock an account whose invitation is open for nobody: until
 //! the invitation is over it allows any number of them. A one-time code stops opening the
-//! account at the first sign-in with it, and the session it opened goes on. Both are put back
-//! once a password was chosen.
+//! account at the first sign-in with it, and the session it opened goes on. Once a password was
+//! chosen the account opens again at once, and wrong passwords go on locking it for nobody for
+//! [`SETTLING`]: whoever still tries the old one would keep its person out right after they were
+//! told that theirs is set. On a server without such a number a lock is lifted in that time.
 //!
 //! **What an account had is recorded before the account is written**, so a stop between the two
 //! is finished at the next look. An account that is switched off, administers the server or is
@@ -11,7 +13,7 @@
 
 use serde_json::Value;
 
-use crate::formats::claim::Claims;
+use crate::formats::claim::{Claim, Claims};
 use crate::formats::decline::{Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::server::Dialect;
@@ -23,6 +25,10 @@ use crate::media::{normalised, Account, By, Server};
 /// How long after it was made an invitation is taken for one whose code nobody was told yet, in
 /// seconds. An older one is handed over anew because what this service had on record is lost.
 const JUST_MADE: u64 = 10 * 60;
+
+/// How long after a password was chosen wrong ones still lock its account for nobody, in seconds:
+/// long enough to sign in on a device or two.
+const SETTLING: u64 = 15 * 60;
 
 /// What is on record of the invitations and the accounts they were made for.
 pub(crate) struct Known<'a> {
@@ -64,7 +70,10 @@ enum Over {
         /// Whether somebody began to choose a password and whether that took is not known.
         begun: bool,
     },
-    /// Its person chose a password, so what signs them in is given back.
+    /// Its person chose a password a moment ago, so what signs them in is given back and wrong
+    /// passwords still lock nothing.
+    Settling,
+    /// Its person chose a password, so all it had is given back.
     Claimed,
     /// It ended with nobody having chosen one, so a code that ended stays ended.
     Closed,
@@ -142,8 +151,10 @@ struct Pass<'a, S, N> {
 impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     async fn made(&mut self) -> Result<(), Short> {
         for wait in self.waiting.kept.clone() {
-            if self.over(&wait) == Over::Claimed {
-                self.put_back(&wait, true).await?;
+            match self.over(&wait) {
+                Over::Claimed => self.put_back(&wait, true).await?,
+                Over::Settling if wait.ended.is_some() => self.theirs(wait).await?,
+                _ => {}
             }
         }
         for invitation in &self.known.table.invitations {
@@ -158,12 +169,54 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                     code,
                     begun,
                 } => self.kept_open(wait, (issued, code, begun)).await?,
-                Over::Claimed => {}
+                Over::Settling | Over::Claimed => {}
                 Over::Closed if self.needed(&wait) => {}
                 Over::Closed => self.put_back(&wait, false).await?,
             }
         }
+        self.let_in().await?;
         self.forgotten().await
+    }
+
+    /// Each account whose person chose a password a moment ago let in again, where the server
+    /// locked it for wrong passwords and has no number of them to raise.
+    async fn let_in(&self) -> Result<(), Short> {
+        if self.dialect.limits_accounts() {
+            return Ok(());
+        }
+        for claim in &self.known.claims.claims {
+            if !self.is_recent(claim) {
+                continue;
+            }
+            let account = self.read(&claim.account).await?;
+            let locked = |one: &Account| !one.disabled && self.dialect.is_locked(&one.policy);
+            let policy = account
+                .filter(locked)
+                .and_then(|one| self.dialect.opened(&one.policy, None));
+            if let Some(policy) = policy {
+                self.write(&claim.account, policy).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `claim` was finished a moment ago.
+    const fn is_recent(&self, claim: &Claim) -> bool {
+        claim.finished && self.now.saturating_sub(claim.at) < SETTLING
+    }
+
+    /// Whether the account of `wait` is still let be after `claim`. Not where another invitation
+    /// for it begins: that one has to find the number the account had.
+    fn settles(&self, claim: &Claim, wait: &Wait) -> bool {
+        self.dialect.limits_accounts() && self.is_recent(claim) && !self.is_offered_again(wait)
+    }
+
+    /// Whether another invitation for the account of `wait` begins to wait at this look.
+    fn is_offered_again(&self, wait: &Wait) -> bool {
+        let next = |row: &Invitation| {
+            normalised(&row.account) == normalised(&wait.account) && self.opens(row)
+        };
+        self.known.table.invitations.iter().any(next)
     }
 
     /// The number of each account that is gone from the media server forgotten. Each is asked for
@@ -193,8 +246,12 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         let row = self.known.table.find(&wait.token);
         let code = row.is_some_and(|row| row.code) || wait.ended.is_some();
         let claim = self.known.claims.of(&wait.token);
-        if claim.is_some_and(|claim| claim.finished || !code) {
-            return Over::Claimed;
+        if let Some(claim) = claim.filter(|claim| claim.finished || !code) {
+            return if self.settles(claim, wait) {
+                Over::Settling
+            } else {
+                Over::Claimed
+            };
         }
         if self.known.refusals.of(&wait.token).is_some() {
             return Over::Closed;
@@ -238,10 +295,7 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// Whether what `wait` kept of a code that ended is still needed to open its account for the
     /// next invitation.
     fn needed(&self, wait: &Wait) -> bool {
-        let next = |row: &Invitation| {
-            normalised(&row.account) == normalised(&wait.account) && self.opens(row)
-        };
-        wait.ended.is_some() && self.known.table.invitations.iter().any(next)
+        wait.ended.is_some() && self.is_offered_again(wait)
     }
 
     /// The account `id` as the server answers it, where it is one that may be written.
@@ -374,8 +428,8 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         self.shut(&wait).await
     }
 
-    /// The account of `wait`, whose code ended, given back to its person: the claim that was cut
-    /// off had set the password they chose.
+    /// The account of `wait`, whose code ended, given back to its person, who set a password of
+    /// their own: how many wrong ones it allows stays as it is.
     async fn theirs(&mut self, mut wait: Wait) -> Result<(), Short> {
         let ended = wait.ended.as_ref();
         let provider = ended.and_then(|ended| ended.provider.clone());

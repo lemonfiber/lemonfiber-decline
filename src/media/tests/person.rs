@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
@@ -122,4 +123,68 @@ async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
         Err(Not::Answered)
     );
     assert_eq!(away.sign_out(session()).await, Err(Not::Answered));
+}
+
+/// A server on which `known` has two sessions and somebody else one, whose policy is `policy`,
+/// and every policy it was given.
+fn watched(policy: Value) -> (MediaServer, Arc<Mutex<Vec<Value>>>) {
+    let sessions = json!([{"UserId": "KNO-WN"}, {"UserId": "other"}, {"UserId": "known"}, {}]);
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let taken = written.clone();
+    let app = Router::new()
+        .route("/Sessions", get(|| async move { Json(sessions) }))
+        .route(
+            "/Users/{id}",
+            get(|| async move { Json(json!({"Id": "known", "Policy": policy})) }),
+        )
+        .route(
+            "/Users/{id}/Policy",
+            post(|Json(policy): Json<Value>| async move {
+                if let Ok(mut taken) = taken.lock() {
+                    taken.push(policy);
+                }
+                StatusCode::NO_CONTENT
+            }),
+        );
+    let mut server = jellyfin(answering(app));
+    server.dialect = Dialect::Emby;
+    (server, written)
+}
+
+#[tokio::test]
+async fn the_sessions_of_one_account_are_counted_and_nobody_elses() {
+    let (mut server, _) = watched(json!({}));
+    assert_eq!(server.sessions("known").await, Ok(2));
+    assert!(server.leaves_sessions());
+    server.dialect = Dialect::Jellyfin;
+    assert!(!server.leaves_sessions());
+
+    for (status, answer, not) in [
+        (StatusCode::OK, json!({}), Not::Given),
+        (StatusCode::NOT_FOUND, json!([]), Not::Given),
+        (StatusCode::UNAUTHORIZED, json!([]), Not::Keyed),
+    ] {
+        let app = Router::new().fallback(move || async move { (status, Json(answer)) });
+        let server = jellyfin(answering(app));
+        assert_eq!(server.sessions("known").await, Err(not));
+    }
+}
+
+#[tokio::test]
+async fn only_an_account_the_server_locked_itself_is_let_in() {
+    let locked = json!({"IsDisabled": false, "LockedOutDate": 1_798_691_600_256_i64});
+    let (server, written) = watched(locked.clone());
+    assert_eq!(server.let_in("known").await, Ok(()));
+    let given = written.lock().map(|one| one.clone()).unwrap_or_default();
+    assert_eq!(given, [json!({"IsDisabled": false, "LockedOutDate": 0})]);
+
+    for (field, value) in [
+        ("IsDisabled", json!(true)),
+        ("IsAdministrator", json!(true)),
+        ("LockedOutDate", json!(0)),
+    ] {
+        let (server, written) = watched(crate::policy::with(locked.clone(), [(field, value)]));
+        assert_eq!(server.let_in("known").await, Ok(()));
+        assert!(written.lock().is_ok_and(|one| one.is_empty()), "{field}");
+    }
 }
