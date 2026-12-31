@@ -203,3 +203,31 @@ async fn nobody_is_waited_for_in_an_account_that_is_gone() {
     assert_eq!(ended, Ok(()));
     assert!(waiting.settling.is_empty());
 }
+
+/// Whoever runs the server opened the account in the server itself meanwhile, so there is nothing
+/// left to write.
+#[tokio::test]
+async fn an_account_somebody_opened_again_meanwhile_is_its_persons_without_a_write() {
+    let house = House::code_used();
+    let books = Books::offering(true);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let (waiting, _) = house.look(&books, waiting).await;
+    assert!(waiting.unseen.is_empty() && waiting.ended("known").is_some());
+    let waiting = waiting.chosen(Settling {
+        token: TokenHash::of("secret"),
+        account: "known".to_owned(),
+        last_in: Some(1_400),
+        at: NOW,
+    });
+    house.set(PROVIDER, json!(OWN));
+    let _ = house.happened();
+
+    let (waiting, ended) = house.look(&books.claimed(), waiting).await;
+
+    assert_eq!(
+        (ended, house.happened()),
+        (Ok(()), vec!["note 1".to_owned()])
+    );
+    assert!(waiting.ended("known").is_none());
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+}
