@@ -9,7 +9,7 @@ KIND = sys.argv[1]
 IMAGE, NATIVE = {"10.11.11": (JELLYFIN_10, "jellyfin"), "12.4": (JELLYFIN_12, "jellyfin"), "emby": (EMBY, "emby")}[KIND]
 CONFIG, KEY, WRONG, SECRETS = pathlib.Path("/tmp/decline"), secrets.token_urlsafe(32), [], []
 LOG, FAILED, TABLE = open("/tmp/decline.log", "w"), [], []
-server, AWAY = Server(NATIVE), threading.Event()
+server, AWAY, SLOW, PASSED = Server(NATIVE), threading.Event(), [0], []
 
 
 def held(what, ok, more=""):
@@ -28,9 +28,15 @@ def forwarded():
     context.load_cert_chain("/tmp/tls.crt", "/tmp/tls.key")
     listening = socket.create_server(("127.0.0.1", 8920))
 
-    def carried(one, other):
+    def carried(one, other, waiting, answers):
         try:
             while part := one.recv(65536):
+                if answers and waiting.is_set():
+                    waiting.clear()
+                    PASSED.append(time.time())
+                    time.sleep(SLOW[0])
+                elif not answers:
+                    waiting.set()
                 other.sendall(part)
         except OSError:
             pass
@@ -48,8 +54,9 @@ def forwarded():
             outside = socket.create_connection(("127.0.0.1", 18096))
         except OSError:
             return
-        threading.Thread(target=carried, args=(inside, outside), daemon=True).start()
-        carried(outside, inside)
+        waiting = threading.Event()
+        threading.Thread(target=carried, args=(inside, outside, waiting, False), daemon=True).start()
+        carried(outside, inside, waiting, True)
 
     def answering():
         while True:
@@ -229,6 +236,41 @@ def after_a_silence():
     took = until(lambda: any(same(one["account"], who) for one in asked("claims")["codes"]), 90)
     held("a code used right after the server was away ends within fifteen seconds", bool(television) and took is not None and took <= 15, took)
     held("it opens nothing any more either, and the television stays signed in", not opens("cem", code) and alive(television))
+
+
+def slowly():
+    """The server takes half a second over each answer and a look about five: how long a used code goes on opening its account, also while somebody else chooses a password."""
+    def ended(who):
+        now = policy(who)
+        return "InvalidAuthProvider" in str(now.get("AuthenticationProviderId")) or (now.get("LockedOutDate") or 0) > 3_000_000_000_000
+
+    rows = len(TABLE)
+    people = [(f"slow{number}", *invited(f"slow{number}", code=True)) for number in range(9)]
+    choosing = [(f"beside{number}", invited(f"beside{number}")[0]) for number in range(3)]
+    time.sleep(25)
+    SLOW[0] = 0.5
+    time.sleep(20)
+    counted = len(PASSED)
+    time.sleep(30)
+    look = (len(PASSED) - counted) / 3 * SLOW[0]
+    took = []
+    for number, (name, _, code, who) in enumerate(people):
+        time.sleep(random.uniform(0, 10))
+        beside = number % 3 == 2
+        if beside:
+            _, link = choosing.pop()
+            threading.Thread(target=page, args=(link, "/password", {"password": (word := fresh()), "again": word}), daemon=True).start()
+            time.sleep(random.uniform(0, 6))
+        began = time.time()
+        server.signed(name, code, "television")
+        until(lambda: ended(who), 60)
+        took.append((beside, round(time.time() - began, 1), ended(who)))
+    SLOW[0] = 0
+    del TABLE[rows:]
+    handed()
+    seen("seconds one look takes, and of each used code: beside a claim, after how long it ended", (round(look, 1), took))
+    held("the look measured is about the five seconds it may take", 4.5 <= look <= 6.5, look)
+    held("at half a second an answer a used code ends within fifteen seconds", all(done and seconds <= 15 for _, seconds, done in took), max(seconds for _, seconds, _ in took))
 
 
 def declined():
@@ -673,7 +715,7 @@ def main():
     (CONFIG / "lemonfiber.key").write_text(KEY)
     service = run()
     hold(pin, "everybody")
-    for case in (the_page, by_contract, the_code, after_a_silence, declined, guessed, let_go, crowded):
+    for case in (the_page, by_contract, the_code, after_a_silence, slowly, declined, guessed, let_go, crowded):
         try:
             case()
         except Exception as why:
