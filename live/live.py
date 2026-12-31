@@ -390,6 +390,39 @@ def taken_up_again():
     held("one offered again after an unfinished invitation has the number from before the first", policy(who).get("LoginAttemptsBeforeLockout") == 7 and opens("uma", chosen), policy(who).get("LoginAttemptsBeforeLockout"))
 
 
+def pressed():
+    """Others sign in with the one-time code all the while its person chooses a password."""
+    came = dict.fromkeys(("the code opens it", "the chosen password does not", "a session of the code goes on", "the page did not say it is set"), 0)
+    wrong, calls = [], 0
+    for number in range(12):
+        name = f"press{number}"
+        link, code, who = invited(name, code=True)
+        going, sessions = threading.Event(), []
+        going.set()
+
+        def calling(device):
+            while going.is_set():
+                token = server.signed(name, code, device)[1]
+                token and sessions.append(token)
+
+        callers = [threading.Thread(target=calling, args=(f"caller{one}",)) for one in range(6)]
+        for one in callers:
+            one.start()
+        time.sleep(0.5 + number % 4)
+        said = page(link, "/password", {"password": (chosen := fresh()), "again": chosen})[1]
+        time.sleep(1)
+        going.clear()
+        for one in callers:
+            one.join()
+        calls += len(sessions)
+        found = {"the code opens it": opens(name, code), "the chosen password does not": not opens(name, chosen), "a session of the code goes on": any(alive(token) for token in sessions[-40:]), "the page did not say it is set": said != "Your password is set"}
+        for what, so in found.items():
+            came[what] += so
+        any(found.values()) and wrong.append((number, said, [what for what, so in found.items() if so]))
+    seen("of 12 accounts, and the sign-ins with the code that worked", (came, calls))
+    held("a password chosen while others sign in with the code is the only one, and ends their sessions", not wrong, wrong)
+
+
 def shut(name):
     for _ in range(7):
         opens(name, "wrong")
@@ -458,7 +491,8 @@ def main():
         except Exception as why:
             held(case.__name__, False, repr(why))
     service = stopped(service)
-    for case in {"10.11.11": (lapsed, numbered, taken_up_again, never_locked), "12.4": (lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (lapsed, numbered)}[KIND]:
+    only = {"pressed": pressed}.get(sys.argv[3]) if len(sys.argv) > 3 else None
+    for case in (only,) if only else {"10.11.11": (pressed, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, lapsed, numbered)}[KIND]:
         try:
             case()
         except Exception as why:
