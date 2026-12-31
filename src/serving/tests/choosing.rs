@@ -340,12 +340,14 @@ impl Invited {
         with(&self.house, |house| std::mem::take(&mut house.asked))
     }
 
-    /// Wrong passwords lock the account for nobody right after its password was chosen, and do
-    /// again a quarter of an hour later.
+    /// Wrong passwords lock the account for nobody until its person signed in with the password
+    /// they chose.
     async fn settles(&self) {
         const NUMBER: &str = "LoginAttemptsBeforeLockout";
+        assert_eq!(looked(&self.service, now()).await, Ok(()));
         assert_eq!(self.policy(NUMBER), json!(-1));
-        assert_eq!(looked(&self.service, now() + 901).await, Ok(()));
+        with(&self.house, |house| house.signed_in = Some(now() + 30));
+        assert_eq!(looked(&self.service, now()).await, Ok(()));
         assert_eq!(self.policy(NUMBER), json!(5));
     }
 

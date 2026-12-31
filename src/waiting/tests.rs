@@ -246,17 +246,12 @@ impl Books {
         }
     }
 
-    /// Its person chose a password a quarter of an hour ago.
-    fn claimed(self) -> Self {
-        self.claimed_at(NOW - 15 * 60)
-    }
-
-    fn claimed_at(mut self, at: u64) -> Self {
+    fn claimed(mut self) -> Self {
         self.claims = self.claims.with(Claim {
             token: TokenHash::of("secret"),
             account: "known".to_owned(),
             name: "Ana".to_owned(),
-            at,
+            at: NOW,
             by: ChosenAt::Page,
             finished: true,
         });

@@ -105,6 +105,21 @@ pub(crate) struct Owed {
     pub(crate) seen: u64,
 }
 
+/// An account whose person chose a password and was not seen signing in with it yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Settling {
+    /// The hash of the invitation's secret.
+    pub(crate) token: TokenHash,
+    /// The media server's identifier for the account.
+    pub(crate) account: String,
+    /// When somebody was last in it once the password was set, in seconds since the Unix epoch, as
+    /// the media server says it: this service itself. None where it names nobody, and far ahead
+    /// where it did not say.
+    pub(crate) last_in: Option<u64>,
+    /// When the password was chosen, in seconds since the Unix epoch.
+    pub(crate) at: u64,
+}
+
 impl Owed {
     /// Whether the account was last known longer before `now` than anything here is kept.
     pub(crate) const fn is_old(&self, now: u64) -> bool {
@@ -129,6 +144,9 @@ pub(crate) struct Waiting {
     /// The number each account whose code ended has not back yet.
     #[serde(default)]
     pub(crate) owed: Vec<Owed>,
+    /// Every account whose person chose a password a moment ago and is not in yet.
+    #[serde(default)]
+    pub(crate) settling: Vec<Settling>,
 }
 
 impl Default for Waiting {
@@ -140,6 +158,7 @@ impl Default for Waiting {
             declining: Vec::new(),
             before: Vec::new(),
             owed: Vec::new(),
+            settling: Vec::new(),
         }
     }
 }
@@ -256,6 +275,28 @@ impl Waiting {
         for before in self.before.iter_mut().filter(|one| &one.token == token) {
             before.last_in = last_in;
         }
+        self
+    }
+
+    /// These, with `settling` in place of what was kept of its account.
+    #[must_use]
+    pub(crate) fn chosen(mut self, settling: Settling) -> Self {
+        let account = normalised(&settling.account);
+        self.settling
+            .retain(|one| normalised(&one.account) != account);
+        self.settling.push(settling);
+        self
+    }
+
+    /// Whether the person who chose a password with the invitation `token` opens is not in yet.
+    pub(crate) fn settles(&self, token: &TokenHash) -> bool {
+        self.settling.iter().any(|one| &one.token == token)
+    }
+
+    /// These, with nobody waited for who chose a password with the invitation `token` opens.
+    #[must_use]
+    pub(crate) fn settled(mut self, token: &TokenHash) -> Self {
+        self.settling.retain(|one| &one.token != token);
         self
     }
 

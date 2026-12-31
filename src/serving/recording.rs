@@ -6,7 +6,7 @@ use crate::claiming::Recording;
 use crate::formats::claim::Claims;
 use crate::formats::decline::{File, Lapses, Refusals, Table};
 use crate::formats::lock::Locks;
-use crate::formats::waiting::Waiting;
+use crate::formats::waiting::{Settling, Waiting};
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::Keeping;
 use crate::waiting::Noting;
@@ -16,14 +16,20 @@ pub(super) struct Records<'a>(pub(super) &'a Path);
 
 impl Records<'_> {
     /// The account that waits under `token` recorded as signed in to by this service
-    /// at `last_in`, where the record of waiting accounts can be read.
+    /// at `last_in`, and as one whose person `chose` a password and is waited for, where they
+    /// did. Nothing where the record of waiting accounts cannot be read.
     pub(super) async fn entered(
         &self,
         token: &TokenHash,
         last_in: Option<u64>,
+        chose: Option<Settling>,
     ) -> Result<bool, Unreadable> {
-        let waiting = self.waiting().await?;
-        Ok(self.note(&waiting.entered(token, last_in)).await)
+        let waiting = self.waiting().await?.entered(token, last_in);
+        let waiting = match chose {
+            Some(settling) => waiting.chosen(settling),
+            None => waiting,
+        };
+        Ok(self.note(&waiting).await)
     }
 
     /// The record `file` as `parse` reads it: what it holds, nothing where it has not been

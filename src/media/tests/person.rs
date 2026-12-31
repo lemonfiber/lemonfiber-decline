@@ -172,11 +172,13 @@ async fn the_sessions_of_one_account_are_counted_and_nobody_elses() {
 
 #[tokio::test]
 async fn only_an_account_the_server_locked_itself_is_let_in() {
-    let locked = json!({"IsDisabled": false, "LockedOutDate": 1_798_691_600_256_i64});
+    let policy =
+        |at: i64| json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": at});
+    let locked = policy(1_798_691_600_256);
     let (server, written) = watched(locked.clone());
     assert_eq!(server.let_in("known").await, Ok(()));
     let given = written.lock().map(|one| one.clone()).unwrap_or_default();
-    assert_eq!(given, [json!({"IsDisabled": false, "LockedOutDate": 0})]);
+    assert_eq!(given, [policy(0)]);
 
     for (field, value) in [
         ("IsDisabled", json!(true)),

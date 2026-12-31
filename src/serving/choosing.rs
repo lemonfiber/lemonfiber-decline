@@ -10,6 +10,7 @@ use super::{media_server, now, Service};
 use crate::claiming::{chosen, too_short, Chosen};
 use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{Invitation, Table};
+use crate::formats::waiting::Settling;
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Locking as _, Short};
 use crate::media::{normalised, MediaServer};
@@ -122,8 +123,19 @@ async fn taken(
     )
     .await;
     let at = now();
-    if let Ok(Some(account)) = server.account_of(&invitation.account).await {
-        let _ = records.entered(&token, account.last_in).await;
+    let read = server.account_of(&invitation.account).await;
+    let last_in = match &read {
+        Ok(Some(account)) => account.last_in,
+        Ok(None) | Err(_) => Some(u64::MAX),
+    };
+    let chose = (came == Chosen::Claimed).then(|| Settling {
+        token: token.clone(),
+        account: invitation.account.clone(),
+        last_in,
+        at,
+    });
+    if chose.is_some() || matches!(read, Ok(Some(_))) {
+        let _ = records.entered(&token, last_in, chose).await;
     }
     let _ = sought(service, &server, at).await;
     Ok(came)

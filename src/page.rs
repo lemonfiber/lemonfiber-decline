@@ -55,8 +55,10 @@ pub(crate) fn page(said: &Said<'_>) -> String {
         Said::Chosen(name) => (
             "Your password is set",
             format!(
-                "<p>Sign in as <strong>{}</strong> with the password you just chose, at the \
+                "<p>Sign in now as <strong>{}</strong> with the password you just chose, at the \
                  address in your invitation.</p>\n\
+                 <p>If it says that your account is locked, wait a few minutes and try again. If \
+                 that doesn't help, ask whoever sent the invitation.</p>\n\
                  <p>You can close this page. This invitation is used now.</p>",
                 escaped(name)
             ),
