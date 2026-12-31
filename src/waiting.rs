@@ -282,9 +282,11 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         let wait = Wait {
             token: invitation.token.clone(),
             account: id.clone(),
-            allowed: self
-                .dialect
-                .allowed(&account.policy, before.and_then(|wait| wait.allowed)),
+            allowed: self.dialect.allowed(
+                &account.policy,
+                self.waiting.allowed(id),
+                invitation.keep,
+            ),
             since: self.now,
             opened: false,
             last_in: match self.waiting.before(&invitation.token) {
@@ -399,7 +401,8 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// administrator meanwhile is not written and waits until it is none.
     ///
     /// Where a code ended and nobody chose a password, the account stays as it is: no password
-    /// opens it, and wrong ones that were counted would end the session that goes on.
+    /// opens it, and wrong ones that were counted would end the session that goes on. The number
+    /// it allowed stays on record for its next invitation.
     async fn put_back(&mut self, wait: &Wait, claimed: bool) -> Result<(), Short> {
         let read = match self.server.account_of(&wait.account).await {
             Ok(read) => read,
@@ -418,11 +421,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             if !writable(&account) {
                 return Ok(());
             }
-            let shut = wait.ended.is_some() && !claimed;
-            let limited = self
-                .dialect
-                .limited(&account.policy, wait)
-                .filter(|_| !shut);
+            if wait.ended.is_some() && !claimed {
+                return self.noted(self.waiting.clone().owing(&wait.token)).await;
+            }
+            let limited = self.dialect.limited(&account.policy, wait);
             let provider = wait.ended.as_ref().filter(|_| claimed);
             let within = limited.as_ref().unwrap_or(&account.policy);
             let opened =

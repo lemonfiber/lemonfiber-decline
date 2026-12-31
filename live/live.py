@@ -341,6 +341,55 @@ def lapsed():
     held("the links are no longer open", all("no longer open" in page(one)[1] for one in links))
 
 
+def numbered():
+    """How many wrong passwords an account that was there before allows, once its invitation came to an end."""
+    ended = {}
+    for number, called in ((-1, "none"), (7, "seven")):
+        for how in ("claimed", "lapsed", "declined"):
+            name = f"{how}-{called}"
+            who = server.by_hand(name, fresh(), number)
+            server.word(who, word := fresh())
+            before = whole(who)
+            link = offered(name, who, word, window=30 if how == "lapsed" else 7200, keep=True)
+            ended[name] = (number, how, who, before, link)
+    seen("the numbers before", {name: before.get("Policy.LoginAttemptsBeforeLockout") for name, (_, _, _, before, _) in ended.items()})
+    if NATIVE == "jellyfin":
+        held("each allows any number while its invitation is open", until(lambda: all(policy(who).get("LoginAttemptsBeforeLockout") == -1 for _, how, who, _, _ in ended.values() if how != "lapsed")) is not None)
+    for number, how, who, _, link in ended.values():
+        if how == "claimed":
+            page(link, "/password", {"password": (chosen := fresh()), "again": chosen})
+        elif how == "declined":
+            page(link, "/decline", {"x": "1"})
+    recent = ("LastLoginDate", "LastActivityDate", "Policy.AuthenticationProviderId" if NATIVE == "emby" else "")
+    for name, (number, how, who, before, _) in ended.items():
+        off = {} if how == "claimed" else {"Policy.IsDisabled": (False, True)}
+        until(lambda: differing(before, whole(who), recent) == off, 90)
+        time.sleep(11)
+        left = differing(before, whole(who), recent)
+        held(f"{name}: the number it had is there again and nothing else changed", left == off, (left, policy(who).get("LoginAttemptsBeforeLockout")))
+
+
+def taken_up_again():
+    """An account that was there, its code used and never finished, offered again."""
+    who = server.by_hand("uma", fresh(), 7)
+    server.word(who, code := secrets.token_hex(8))
+    offered("uma", who, code, code=True, keep=True)
+    server.signed("uma", code, "television")
+    until(lambda: not opens("uma", code), 30)
+    provider = policy(who).get("AuthenticationProviderId")
+    seen("while the first is open", (policy(who).get("LoginAttemptsBeforeLockout"), provider))
+    TABLE.pop()
+    handed()
+    time.sleep(12)
+    server.policy(who, AuthenticationProviderId="Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider")
+    server.word(who, word := fresh())
+    link = offered("uma", who, word, keep=True)
+    time.sleep(12)
+    page(link, "/password", {"password": (chosen := fresh()), "again": chosen})
+    until(lambda: policy(who).get("LoginAttemptsBeforeLockout") == 7)
+    held("one offered again after an unfinished invitation has the number from before the first", policy(who).get("LoginAttemptsBeforeLockout") == 7 and opens("uma", chosen), policy(who).get("LoginAttemptsBeforeLockout"))
+
+
 def shut(name):
     for _ in range(7):
         opens(name, "wrong")
@@ -409,7 +458,7 @@ def main():
         except Exception as why:
             held(case.__name__, False, repr(why))
     service = stopped(service)
-    for case in {"10.11.11": (lapsed, never_locked), "12.4": (lapsed, lambda: locked(pin)), "emby": (lapsed,)}[KIND]:
+    for case in {"10.11.11": (lapsed, numbered, taken_up_again, never_locked), "12.4": (lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (lapsed, numbered)}[KIND]:
         try:
             case()
         except Exception as why:

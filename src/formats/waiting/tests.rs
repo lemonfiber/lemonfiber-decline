@@ -71,6 +71,24 @@ fn what_was_read_before_a_code_was_told_moves_with_the_services_own_sign_in_and_
 }
 
 #[test]
+fn the_number_of_an_account_whose_code_ended_stays_on_record_until_it_waits_again() {
+    let token = TokenHash::of("secret");
+    let owing = Waiting::default()
+        .with(wait("secret", "AB-cd", Some(100)))
+        .owing(&token);
+
+    assert!(owing.kept.is_empty());
+    assert!(owing.was_used(&token));
+    assert_eq!(owing.allowed("abcd"), Some(5));
+    assert_eq!(owing.allowed("other"), None);
+    assert_eq!(owing.clone().owing(&token), owing);
+
+    let again = owing.with(wait("another", "abcd", None));
+    assert!(again.owed.is_empty());
+    assert_eq!(again.allowed("AB-cd"), Some(5));
+}
+
+#[test]
 fn a_record_that_names_nothing_read_before_a_code_was_told_is_read() {
     let text = r#"{"format": 1, "kept": [], "used": [], "declining": []}"#;
     assert_eq!(Waiting::read(text), Ok(Waiting::default()));

@@ -13,7 +13,8 @@ use crate::locking::{nobody, NOBODY};
 /// What the server writes where an account allows any number of wrong passwords.
 pub(crate) const ANY_NUMBER: i64 = -1;
 
-/// How many wrong passwords an account allows where nothing says how many it allowed before.
+/// How many wrong passwords an account the core made for its invitation allows once that is over,
+/// where nothing says how many it allowed before.
 const ALLOWED_OTHERWISE: i64 = 5;
 
 pub(crate) const PROVIDER: &str = "AuthenticationProviderId";
@@ -58,15 +59,15 @@ impl Dialect {
     }
 
     /// How many wrong passwords the account of `policy` allows once its invitation is over,
-    /// `before` being what was kept of it earlier; none where the server has no such number.
-    pub(crate) fn allowed(self, policy: &Value, before: Option<i64>) -> Option<i64> {
+    /// `before` being what was kept of it earlier. None where the server has no such number, and
+    /// where an account to `keep` allows any number and nothing says that it ever had one: it is
+    /// then left without.
+    pub(crate) fn allowed(self, policy: &Value, before: Option<i64>, keep: bool) -> Option<i64> {
         match self {
-            Self::Jellyfin => Some(
-                number(policy, ALLOWED)
-                    .filter(|allowed| *allowed != ANY_NUMBER)
-                    .or(before)
-                    .unwrap_or(ALLOWED_OTHERWISE),
-            ),
+            Self::Jellyfin => number(policy, ALLOWED)
+                .filter(|allowed| *allowed != ANY_NUMBER)
+                .or(before)
+                .or_else(|| (!keep).then_some(ALLOWED_OTHERWISE)),
             Self::Emby => None,
         }
     }

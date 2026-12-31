@@ -93,6 +93,16 @@ pub(crate) struct Before {
     pub(crate) at: u64,
 }
 
+/// How many wrong passwords an account allowed before this service let it allow any number, where
+/// its invitation ended without that being put back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Owed {
+    /// The media server's identifier for the account.
+    pub(crate) account: String,
+    /// That number.
+    pub(crate) allowed: i64,
+}
+
 /// Every account that waits for its person, and every one-time code used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Waiting {
@@ -107,6 +117,9 @@ pub(crate) struct Waiting {
     /// When somebody was last in each account before its code was told.
     #[serde(default)]
     pub(crate) before: Vec<Before>,
+    /// The number each account whose code ended has not back yet.
+    #[serde(default)]
+    pub(crate) owed: Vec<Owed>,
 }
 
 impl Default for Waiting {
@@ -117,6 +130,7 @@ impl Default for Waiting {
             used: Vec::new(),
             declining: Vec::new(),
             before: Vec::new(),
+            owed: Vec::new(),
         }
     }
 }
@@ -162,11 +176,22 @@ impl Waiting {
         self.used.iter().any(|one| &one.token == token)
     }
 
+    /// How many wrong passwords `account` allowed before this service let it allow any number, as
+    /// far as that is on record.
+    pub(crate) fn allowed(&self, account: &str) -> Option<i64> {
+        let id = normalised(account);
+        let owed = || self.owed.iter().find(|one| normalised(&one.account) == id);
+        self.about(account)
+            .and_then(|wait| wait.allowed)
+            .or_else(|| owed().map(|one| one.allowed))
+    }
+
     /// These, `wait` in place of what was kept of its account, and the use of its code noted.
     #[must_use]
     pub(crate) fn with(mut self, wait: Wait) -> Self {
         let account = normalised(&wait.account);
         self.kept.retain(|one| normalised(&one.account) != account);
+        self.owed.retain(|one| normalised(&one.account) != account);
         let used = wait.ended.as_ref().and_then(|ended| ended.used);
         if let Some(at) = used.filter(|_| !self.was_used(&wait.token)) {
             self.used.push(Used {
@@ -184,6 +209,20 @@ impl Waiting {
     pub(crate) fn without(mut self, token: &TokenHash) -> Self {
         self.kept.retain(|one| &one.token != token);
         self
+    }
+
+    /// These, without the account that waits under `token`, whose number of wrong passwords was
+    /// not put back.
+    #[must_use]
+    pub(crate) fn owing(mut self, token: &TokenHash) -> Self {
+        let owed = self.of(token).and_then(|wait| {
+            Some(Owed {
+                account: wait.account.clone(),
+                allowed: wait.allowed?,
+            })
+        });
+        self.owed.extend(owed);
+        self.without(token)
     }
 
     /// These, with the account that waits under `token` last signed in to at `last_in` by this

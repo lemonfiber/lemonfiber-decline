@@ -79,13 +79,25 @@ fn a_lock_emby_made_itself_is_lifted_for_a_claim() {
 }
 
 #[test]
-fn the_number_kept_is_the_accounts_own_then_the_one_kept_before_then_five() {
+fn the_number_kept_is_the_accounts_own_then_the_one_kept_before() {
     let none = json!({ALLOWED: ANY_NUMBER});
 
-    assert_eq!(Jellyfin.allowed(&json!({ALLOWED: 3}), Some(7)), Some(3));
-    assert_eq!(Jellyfin.allowed(&none, Some(7)), Some(7));
-    assert_eq!(Jellyfin.allowed(&none, None), Some(5));
-    assert_eq!(Emby.allowed(&none, Some(7)), None);
+    for keep in [false, true] {
+        assert_eq!(
+            Jellyfin.allowed(&json!({ALLOWED: 3}), Some(7), keep),
+            Some(3)
+        );
+        assert_eq!(Jellyfin.allowed(&none, Some(7), keep), Some(7));
+        assert_eq!(Emby.allowed(&none, Some(7), keep), None);
+    }
+}
+
+#[test]
+fn only_an_account_made_for_its_invitation_is_given_a_number_it_never_had() {
+    let none = json!({ALLOWED: ANY_NUMBER});
+
+    assert_eq!(Jellyfin.allowed(&none, None, false), Some(5));
+    assert_eq!(Jellyfin.allowed(&none, None, true), None);
 }
 
 #[test]

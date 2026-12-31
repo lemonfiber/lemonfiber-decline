@@ -48,6 +48,9 @@ somebody else's.
   When it takes an invitation with a code from lemonfiber, it first reads when
   somebody was last in that account, and any other moment named later is the code
   being used. While the media server does not answer, it takes no such invitation.
+  On Jellyfin, an account that was there before gets back the number of wrong
+  passwords it allowed once the invitation is over, and one lemonfiber made for the
+  invitation allows five.
 - It takes back every invitation whose window has closed: it removes an account
   lemonfiber made and nobody was ever seen in, and switches off any other: one that
   was there before its invitation, or that somebody has been in. An account

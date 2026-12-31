@@ -66,12 +66,12 @@ class Server:
             self.word(who, word)
         return who
 
-    def by_hand(self, name, word):
+    def by_hand(self, name, word, wrong=5):
         """An account whoever runs the server made in its own settings, with choices of theirs."""
         who = self.call("/Users/New", "POST", {"Name": name}, token=self.owner)[1]["Id"]
         self.call(f"/Users/{who}/Password", "POST", {"NewPw": word}, token=self.owner)
         said = self.user(who)
-        self.policy(who, EnableAllFolders=False, EnabledFolders=[LIBRARY], EnableContentDownloading=False, RemoteClientBitrateLimit=4000000, LoginAttemptsBeforeLockout=5)
+        self.policy(who, EnableAllFolders=False, EnabledFolders=[LIBRARY], EnableContentDownloading=False, RemoteClientBitrateLimit=4000000, LoginAttemptsBeforeLockout=wrong)
         chosen = {**said["Configuration"], "SubtitleLanguagePreference": "dut", "PlayDefaultAudioTrack": False}
         if self.call(f"/Users/{who}/Configuration", "POST", chosen, token=self.owner)[0] not in (200, 204):
             self.call(f"/Users/Configuration?userId={who}", "POST", chosen, token=self.owner)
