@@ -1,5 +1,6 @@
 //! When the service looks for accounts the media server locked, and which of them were closed.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,18 +24,25 @@ use crate::waiting::{Known, Noting as _};
 pub(super) const LOOK: Duration = Duration::from_secs(10);
 
 /// The least time between two looks, where one took longer than [`LOOK`].
-pub(super) const LEAST: Duration = Duration::from_secs(1);
+pub(super) const PAUSE: Duration = Duration::from_secs(1);
 
 /// Look for accounts the media server locked for wrong passwords, and let each in again
 /// when its time is over, for as long as the service runs.
 pub(crate) async fn locking(service: Arc<Service>) {
-    over_and_over(async || looked(&service, now()).await).await;
+    over_and_over(|| {
+        let service = Arc::clone(&service);
+        async move { looked(&service, now()).await }
+    })
+    .await;
 }
 
 /// `look` again and again, one at a time, [`LOOK`] from the start of one to the start of the next
 /// whatever became of it: a one-time code used as soon as the media server answers again ends no
 /// later than any other. That looks begin to end early is said once, and once when it is over.
-pub(super) async fn over_and_over(look: impl AsyncFn() -> Result<(), Short>) {
+pub(super) async fn over_and_over<Looking>(look: impl Fn() -> Looking)
+where
+    Looking: Future<Output = Result<(), Short>>,
+{
     let mut short = None;
     loop {
         let began = Instant::now();
@@ -43,7 +51,7 @@ pub(super) async fn over_and_over(look: impl AsyncFn() -> Result<(), Short>) {
             eprintln!("decline: {}", said(ended));
             short = ended;
         }
-        tokio::time::sleep(LOOK.saturating_sub(began.elapsed()).max(LEAST)).await;
+        tokio::time::sleep(LOOK.saturating_sub(began.elapsed()).max(PAUSE)).await;
     }
 }
 

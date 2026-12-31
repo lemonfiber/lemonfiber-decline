@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use super::super::looking::{locking, looked, over_and_over, said, LEAST, LOOK};
+use super::super::looking::{locking, looked, over_and_over, said, LOOK, PAUSE};
 use super::{asked, now, passed, served, service, Config, NOWHERE};
 use crate::formats::decline::{
     File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
@@ -322,7 +322,7 @@ async fn a_look_that_could_not_be_recorded_says_so_and_the_next_one_goes_on() {
 async fn begun(silent: usize, long: Duration) -> Vec<Duration> {
     let first = tokio::time::Instant::now();
     let looks = Mutex::new(Vec::new());
-    let look = async || {
+    let look = || async {
         let so_far = looks.lock().map_or(0, |mut looks| {
             looks.push(first.elapsed());
             looks.len()
@@ -346,7 +346,7 @@ async fn a_media_server_that_was_silent_is_looked_at_as_often_as_one_that_never_
     let calls = [
         (Duration::ZERO, LOOK),
         (Duration::from_secs(4), LOOK),
-        (LOOK, LOOK + LEAST),
+        (LOOK, LOOK + PAUSE),
     ];
     for (long, apart) in calls {
         for silent in [0, 1, 6, usize::MAX] {
