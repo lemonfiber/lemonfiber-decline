@@ -4,9 +4,9 @@ use serde_json::json;
 
 use super::{invitation, put, Books, House};
 use crate::formats::decline::{Outcome, Table, LEAST};
-use crate::formats::waiting::Waiting;
+use crate::formats::waiting::{Owed, Waiting};
 use crate::formats::TokenHash;
-use crate::locking::{Not, NOBODY};
+use crate::locking::{Not, Short, NOBODY};
 use crate::policy::{ALLOWED, ANY_NUMBER, PROVIDER};
 
 /// What is on record where an account that was there before was offered again.
@@ -106,4 +106,35 @@ async fn a_number_the_server_refuses_is_put_back_at_a_later_look() {
 
     assert_eq!(ended, Ok(()));
     assert_eq!(house.field(ALLOWED), Some(json!(7)));
+}
+
+/// Once in thirty days it is asked whether the account is there still.
+#[tokio::test]
+async fn the_number_of_an_account_that_is_gone_is_forgotten() {
+    const LATER: u64 = 30 * 24 * 60 * 60;
+    let mut owing = Waiting::default();
+    owing.owed.push(Owed {
+        account: "known".to_owned(),
+        allowed: 7,
+        seen: super::NOW,
+    });
+    let house = House::invited();
+    let nobody = Books::default();
+    let known = |waiting: &Waiting| waiting.owed.first().map(|owed| owed.seen);
+
+    let (early, _) = house.look_later(LATER - 1, &nobody, owing.clone()).await;
+    assert_eq!(early, owing);
+    let (there, _) = house.look_later(LATER, &nobody, owing.clone()).await;
+    assert_eq!(known(&there), Some(super::NOW + LATER));
+
+    for (not, short) in [(Not::Given, None), (Not::Answered, Some(Short::Silent))] {
+        put(&house.reading, Err(not));
+        let (kept, ended) = house.look_later(LATER, &nobody, owing.clone()).await;
+        assert_eq!((kept, ended.err()), (owing.clone(), short));
+    }
+
+    put(&house.reading, Ok(()));
+    put(&house.policy, None);
+    let (gone, _) = house.look_later(LATER, &nobody, owing).await;
+    assert!(gone.owed.is_empty());
 }

@@ -101,6 +101,15 @@ pub(crate) struct Owed {
     pub(crate) account: String,
     /// That number.
     pub(crate) allowed: i64,
+    /// When the media server was last known to hold the account, in seconds since the Unix epoch.
+    pub(crate) seen: u64,
+}
+
+impl Owed {
+    /// Whether the account was last known longer before `now` than anything here is kept.
+    pub(crate) const fn is_old(&self, now: u64) -> bool {
+        self.seen.saturating_add(KEPT_FOR) <= now
+    }
 }
 
 /// Every account that waits for its person, and every one-time code used.
@@ -212,17 +221,29 @@ impl Waiting {
     }
 
     /// These, without the account that waits under `token`, whose number of wrong passwords was
-    /// not put back.
+    /// not put back at `now`.
     #[must_use]
-    pub(crate) fn owing(mut self, token: &TokenHash) -> Self {
+    pub(crate) fn owing(mut self, token: &TokenHash, now: u64) -> Self {
         let owed = self.of(token).and_then(|wait| {
             Some(Owed {
                 account: wait.account.clone(),
                 allowed: wait.allowed?,
+                seen: now,
             })
         });
         self.owed.extend(owed);
         self.without(token)
+    }
+
+    /// These, `account` known at `now` to be there still, or its number forgotten where it is not
+    /// `there`.
+    #[must_use]
+    pub(crate) fn found(mut self, account: &str, there: bool, now: u64) -> Self {
+        self.owed.retain(|one| there || one.account != account);
+        for owed in self.owed.iter_mut().filter(|one| one.account == account) {
+            owed.seen = now;
+        }
+        self
     }
 
     /// These, with the account that waits under `token` last signed in to at `last_in` by this

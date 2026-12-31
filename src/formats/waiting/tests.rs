@@ -75,13 +75,13 @@ fn the_number_of_an_account_whose_code_ended_stays_on_record_until_it_waits_agai
     let token = TokenHash::of("secret");
     let owing = Waiting::default()
         .with(wait("secret", "AB-cd", Some(100)))
-        .owing(&token);
+        .owing(&token, 200);
 
     assert!(owing.kept.is_empty());
     assert!(owing.was_used(&token));
     assert_eq!(owing.allowed("abcd"), Some(5));
     assert_eq!(owing.allowed("other"), None);
-    assert_eq!(owing.clone().owing(&token), owing);
+    assert_eq!(owing.clone().owing(&token, 200), owing);
 
     let again = owing.with(wait("another", "abcd", None));
     assert!(again.owed.is_empty());

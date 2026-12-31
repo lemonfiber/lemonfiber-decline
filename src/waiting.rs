@@ -163,6 +163,25 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 Over::Closed => self.put_back(&wait, false).await?,
             }
         }
+        self.forgotten().await
+    }
+
+    /// The number of each account that is gone from the media server forgotten. Each is asked for
+    /// once in thirty days, since another server may be acted on for now.
+    async fn forgotten(&mut self) -> Result<(), Short> {
+        for owed in self.waiting.owed.clone() {
+            if !owed.is_old(self.now) {
+                continue;
+            }
+            match self.server.account_of(&owed.account).await {
+                Ok(read) => {
+                    let after = self.waiting.clone();
+                    self.noted(after.found(&owed.account, read.is_some(), self.now))
+                        .await?;
+                }
+                Err(not) => Short::of(not).map_or(Ok(()), Err)?,
+            }
+        }
         Ok(())
     }
 
@@ -422,7 +441,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 return Ok(());
             }
             if wait.ended.is_some() && !claimed {
-                return self.noted(self.waiting.clone().owing(&wait.token)).await;
+                return self
+                    .noted(self.waiting.clone().owing(&wait.token, self.now))
+                    .await;
             }
             let limited = self.dialect.limited(&account.policy, wait);
             let provider = wait.ended.as_ref().filter(|_| claimed);
