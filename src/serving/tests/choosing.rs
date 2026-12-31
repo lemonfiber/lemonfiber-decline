@@ -575,7 +575,7 @@ async fn the_app_claims_over_the_contract_under_the_same_rules() {
 /// server did not say which.
 #[tokio::test]
 async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsaid() {
-    for silent_after in 0..14 {
+    for silent_after in 0..20 {
         let ana = Invited::new(&format!("silent-{silent_after}"));
         with(&ana.house, |house| house.silent_after = silent_after);
 

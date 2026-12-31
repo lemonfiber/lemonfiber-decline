@@ -43,6 +43,10 @@ struct House {
     open: Mutex<Option<Vec<Result<usize, Not>>>>,
     /// How many passwords a session outlives that no look finds.
     hidden: Mutex<usize>,
+    /// How many times a quiet device puts the old password back right after it changed.
+    undone: Mutex<usize>,
+    /// The sign-in before which one does so late, counted from the first.
+    late: Mutex<usize>,
     happened: Mutex<Vec<String>>,
 }
 
@@ -66,6 +70,8 @@ impl House {
             records: Mutex::new(usize::MAX),
             open: Mutex::new(None),
             hidden: Mutex::new(0),
+            undone: Mutex::new(0),
+            late: Mutex::new(0),
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -160,6 +166,12 @@ impl Person for House {
             return Err(Not::Answered);
         }
         self.note("signed in");
+        if let Ok(mut late) = self.late.lock() {
+            if *late == 1 {
+                put(&self.password, String::clone(&INTERIM));
+            }
+            *late = late.saturating_sub(1);
+        }
         Ok(
             (name == "ana" && password == self.password()).then(|| SignedIn {
                 account: self.opens.clone(),
@@ -175,16 +187,18 @@ impl Person for House {
             *hidden = hidden.saturating_sub(1);
         }
         match self.change {
-            Change::Made | Change::MadeOnce | Change::MadeUnanswered => {
+            Change::Made | Change::MadeOnce | Change::MadeThenShut | Change::MadeUnanswered => {
                 put(&self.password, chosen.to_owned())
-            }
-            Change::MadeThenShut => {
-                put(&self.password, chosen.to_owned());
-                put(&self.gone, true);
             }
             Change::RefusedThenGone => put(&self.gone, true),
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
             Change::Refused => {}
+        }
+        if let Ok(mut undone) = self.undone.lock() {
+            if *undone > 0 {
+                put(&self.password, String::clone(&INTERIM));
+            }
+            *undone = undone.saturating_sub(1);
         }
         let made = match self.change {
             Change::Made | Change::MadeThenShut => true,
@@ -233,17 +247,22 @@ impl Recording for House {
             Some(claim) if claim.finished => "recorded finished",
             Some(_) => "recorded begun",
         });
+        let finished = claims.claims.last().is_some_and(|claim| claim.finished);
+        if finished && self.change == Change::MadeThenShut {
+            put(&self.gone, true);
+        }
         true
     }
 }
 
+mod proving;
 mod sessions;
 
 fn finished(claims: &Claims) -> Option<bool> {
     claims.of(&TokenHash::of("secret")).map(|one| one.finished)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_is_recorded_before_the_account_is_touched_and_made_as_the_person() {
     let house = House::invited();
 
@@ -259,12 +278,18 @@ async fn a_claim_is_recorded_before_the_account_is_touched_and_made_as_the_perso
             "signed in",
             "changed",
             "signed out",
+            "signed in",
+            "signed in",
+            "signed out",
+            "signed in",
+            "signed in",
+            "signed out",
             "recorded finished"
         ]
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_second_claim_is_used_already_and_asks_the_media_server_nothing() {
     for change in [Change::Made, Change::RefusedThenGone] {
         let house = House {
@@ -281,7 +306,7 @@ async fn a_second_claim_is_used_already_and_asks_the_media_server_nothing() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_password_shorter_than_twelve_characters_changes_nothing() {
     let house = House::invited();
 
@@ -297,7 +322,7 @@ async fn a_password_shorter_than_twelve_characters_changes_nothing() {
     assert_eq!(wide, Chosen::Claimed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_that_cannot_be_claimed_is_neither_signed_in_to_nor_recorded() {
     let gone = House {
         account: Ok(None),
@@ -334,7 +359,7 @@ async fn an_account_that_cannot_be_claimed_is_neither_signed_in_to_nor_recorded(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn nothing_is_changed_where_the_claim_cannot_be_recorded_first() {
     let house = House::invited();
     put(&house.records, 0);
@@ -346,7 +371,7 @@ async fn nothing_is_changed_where_the_claim_cannot_be_recorded_first() {
     assert!(house.happened().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_account_whose_password_is_another_by_now_was_used_already_and_stays_as_it_is() {
     let house = House::invited();
     put(&house.password, "somebody was first".to_owned());
@@ -357,7 +382,7 @@ async fn an_account_whose_password_is_another_by_now_was_used_already_and_stays_
     assert_eq!(house.password(), "somebody was first");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_server_that_does_not_let_the_person_in_leaves_the_invitation_open() {
     let house = House::invited();
     put(&house.gone, true);
@@ -370,7 +395,7 @@ async fn a_server_that_does_not_let_the_person_in_leaves_the_invitation_open() {
     assert_eq!(came, Chosen::Claimed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_name_that_opens_another_account_changes_nothing_there() {
     let house = House {
         opens: "ffff".to_owned(),
@@ -385,7 +410,7 @@ async fn a_name_that_opens_another_account_changes_nothing_there() {
     assert!(house.happened().contains(&"signed out".to_owned()));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
     for (change, came, stands, password) in [
         (
@@ -420,7 +445,7 @@ async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_claim_that_took_is_said_to_have_where_only_its_end_could_not_be_recorded() {
     let house = House::invited();
     put(&house.records, 1);
@@ -431,7 +456,7 @@ async fn a_claim_that_took_is_said_to_have_where_only_its_end_could_not_be_recor
     assert_eq!(house.password(), *CHOSEN);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_begun_claim_that_cannot_be_taken_back_stands() {
     let house = House {
         change: Change::Refused,

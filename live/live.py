@@ -446,6 +446,45 @@ def pressed():
         held(f"{prefix}: the chosen password opens every one", all(one["said"] == "Your password is set" and one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
 
 
+def waking():
+    """Devices that were quiet for over a minute ask for something while their person chooses a password."""
+    people = []
+    for number in range(10):
+        link, code, who = invited(f"wake{number}", code=True)
+        people.append((f"wake{number}", link, code, [server.signed(f"wake{number}", code, f"device{one}")[1] for one in range(8)]))
+    by_hand = []
+    for number in range(10):
+        who = server.made(f"bare{number}", word := fresh())
+        by_hand.append((f"bare{number}", who, word, [server.signed(f"bare{number}", word, f"device{one}")[1] for one in range(8)]))
+    time.sleep(75)
+
+    def woken(tokens, act):
+        def asks(token, late):
+            time.sleep(late)
+            alive(token)
+
+        threads = [threading.Thread(target=asks, args=(token, number * 0.02)) for number, token in enumerate(tokens) if token]
+        for one in threads:
+            one.start()
+        came = act()
+        for one in threads:
+            one.join()
+        time.sleep(1)
+        return came
+
+    undone = 0
+    for name, who, word, tokens in by_hand:
+        own = server.signed(name, word, "choosing")[1]
+        woken(tokens, lambda: server.call(f"/Users/{who}/Password", "POST", {"CurrentPw": word, "NewPw": fresh()}, token=own, device="choosing"))
+        undone += opens(name, word)
+    seen("of 10 passwords set by hand as the person, the old one opened after", undone)
+    came = []
+    for name, link, code, tokens in people:
+        said = woken(tokens, lambda: page(link, "/password", {"password": (chosen := fresh()), "again": chosen})[1])
+        came.append((said, opens(name, SECRETS[-1]), opens(name, code)))
+    held("a password chosen while quiet devices wake opens every account, and the old one none", all(one == ("Your password is set", True, False) for one in came), came)
+
+
 def settling():
     """How long wrong passwords lock nothing after a choice: until its person is in, and five minutes at most."""
     number, dates = "LoginAttemptsBeforeLockout", ("LastLoginDate", "LastActivityDate")
@@ -557,7 +596,7 @@ def main():
             held(case.__name__, False, repr(why))
     service = stopped(service)
     only = {"pressed": pressed}.get(sys.argv[3]) if len(sys.argv) > 3 else None
-    later, cases = [], (only,) if only else {"10.11.11": (pressed, settling, beside, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, settling, beside, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, settling, beside, lapsed, numbered)}[KIND]
+    later, cases = [], (only,) if only else {"10.11.11": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, waking, settling, beside, lapsed, numbered)}[KIND]
     for case in cases:
         try:
             later.append(case())

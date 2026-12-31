@@ -15,6 +15,7 @@ use crate::locking::Not;
 use crate::media::{normalised, By, Server};
 
 mod ending;
+mod proving;
 
 /// Somebody signed in to their own account.
 pub(crate) struct SignedIn {
@@ -180,31 +181,9 @@ async fn set(
         let _ = server.sign_out(signed).await;
         return Set::Not(Chosen::NotOpen);
     }
-    let took = server.choose(&signed, interim, chosen).await;
+    let _ = server.choose(&signed, interim, chosen).await;
     let _ = server.sign_out(signed).await;
-    if took.is_ok() {
-        return Set::Took;
-    }
-    match server.sign_in(name, chosen).await {
-        Ok(Some(signed)) => {
-            let _ = server.sign_out(signed).await;
-            Set::Took
-        }
-        Ok(None) => still_opens(name, interim, server).await,
-        Err(_) => Set::NotKnown,
-    }
-}
-
-/// What it comes to where `chosen` does not open the account: nothing changed only where the
-/// password it had still does.
-async fn still_opens(name: &str, interim: &str, server: &impl Person) -> Set {
-    match server.sign_in(name, interim).await {
-        Ok(Some(signed)) => {
-            let _ = server.sign_out(signed).await;
-            Set::Not(Chosen::Unchanged)
-        }
-        Ok(None) | Err(_) => Set::NotKnown,
-    }
+    proving::proved(name, invitation, (interim, chosen), server).await
 }
 
 #[cfg(test)]
