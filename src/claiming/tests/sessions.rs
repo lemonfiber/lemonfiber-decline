@@ -122,3 +122,22 @@ async fn a_slow_server_that_lists_somebody_is_given_up_on_sooner() {
     assert_eq!(came, Chosen::ClaimedNotAlone);
     assert_eq!(times(&happened, "changed"), 5);
 }
+
+/// Somebody's wrong passwords keep it from being certain, so a session let through as the password
+/// changed is still open. The same password tried again proves itself and ends it.
+#[tokio::test(start_paused = true)]
+async fn a_session_a_try_nobody_was_certain_of_left_open_is_ended_by_the_next() {
+    let mut house = listing(&[]);
+    put(&house.hidden, 2);
+    house.besieged = true;
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+    assert_eq!(came, Chosen::Unsure { said_yes: true });
+    assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(1));
+
+    house.besieged = false;
+    let (came, claims) = house.choose_one(&CHOSEN, claims).await;
+
+    assert_eq!(came, Chosen::Claimed);
+    assert_eq!(super::finished(&claims), Some(true));
+    assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(0));
+}

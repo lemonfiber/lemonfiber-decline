@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::super::locking::OWN;
 use super::super::now;
-use super::{with, Invited, Odd, INTERIM, MINE, OURS, SECRET, SET, UNCHANGED, UNSURE};
+use super::{with, Invited, Odd, EARLIER, INTERIM, MINE, OURS, SECRET, SET, UNCHANGED, UNSURE};
 use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{File, TokenHash};
 use crate::formats::server::{ActsOn, Dialect};
@@ -315,4 +315,35 @@ async fn a_code_used_right_after_a_silence_ends_at_the_first_look_that_is_answer
     assert_eq!(looked(&ana.service, at + 60).await, Ok(()));
 
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+}
+
+/// Emby lets a sign-in with the code through as the password changes, and only the password set
+/// once more ends it. That is done as soon as the first one proves itself, though its person typed
+/// another meanwhile and was told that the first one counts.
+#[tokio::test]
+async fn on_emby_a_password_that_proves_itself_later_is_set_once_more() {
+    for typed_another in [false, true] {
+        let ana = Invited::by(&format!("emby-later-{typed_another}"), true);
+        with(&ana.house, |house| {
+            house.policy =
+                json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+            house.odd = Odd::Besieged;
+        });
+        let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
+        ana.config.write(File::Server, &server.written());
+        assert!(ana.chooses(&MINE).await.contains(UNSURE));
+        with(&ana.house, |house| house.odd = Odd::Nothing);
+        if typed_another {
+            assert!(ana.chooses(&OURS).await.contains(EARLIER));
+        }
+        assert_eq!(finished(&ana), Some(false), "{typed_another}");
+        let _ = ana.asked();
+
+        try_again(&ana, &MINE, 1).await;
+
+        let set = ana.asked().iter().filter(|one| **one == "password").count();
+        assert_eq!(set, 1, "{typed_another}");
+        assert_eq!(finished(&ana), Some(true), "{typed_another}");
+        assert_eq!(ana.password(), *MINE);
+    }
 }

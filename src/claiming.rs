@@ -81,6 +81,9 @@ pub(crate) enum Chosen {
 /// The password `chosen` at `now` for the account of the open `invitation`, whose password
 /// until now is `interim`, the claims as they then stand, and whether this service got in to the
 /// account.
+///
+/// Where one chosen before counts and a session from before that one may be open, its claim stays
+/// begun: to try it again is what ends the session.
 pub(crate) async fn chosen(
     (now, by): (u64, ChosenAt),
     invitation: &Invitation,
@@ -137,6 +140,7 @@ pub(crate) async fn chosen(
             (Chosen::ClaimedNotAlone, finished)
         }
         Set::NotKnown { said_yes } => (Chosen::Unsure { said_yes }, begun),
+        Set::Not(Chosen::Earlier) if server.leaves_sessions() => (Chosen::Earlier, begun),
         Set::Not(Chosen::Earlier) => {
             let finished = begun.clone().with(Claim {
                 finished: true,

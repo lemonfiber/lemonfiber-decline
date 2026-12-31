@@ -815,9 +815,6 @@ async fn on_emby_wrong_passwords_that_never_stop_shut_nobody_out_of_what_they_ch
 
     with(&ana.house, |house| house.odd = Odd::Nothing);
     assert!(ana.chooses(&OURS).await.contains(EARLIER));
-    let claims = ana.claims();
-    let claim = claims.of(&TokenHash::of(SECRET));
-    assert_eq!(claim.map(|claim| claim.finished), Some(true));
     assert_eq!(ana.password(), *MINE);
 }
 

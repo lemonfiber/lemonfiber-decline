@@ -103,6 +103,11 @@ at the very moment a new password is set can stay signed in to that account unse
 else signs in on the same device right after. Changing the password again, in Emby or with a new
 invitation, ends that.
 
+On Emby, while it is not certain that a password was set, a device that was let in with the old one
+at that moment stays signed in. The first try that is certain ends that. Where none is within
+those five minutes, or the service stopped before, choosing the same password with the link once
+more ends it, and so does another invitation or a change of the password in Emby.
+
 ## Building and testing
 
 You need Rust (the version in [`rust-toolchain.toml`](rust-toolchain.toml)) and
