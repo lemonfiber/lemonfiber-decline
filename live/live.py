@@ -382,6 +382,18 @@ def locked(pin):
     held("one switched off meanwhile stays off", policy(who["lou"]).get("IsDisabled") is True, stands("lou"))
 
 
+def never_locked():
+    """Jellyfin 10.11.11 counts wrong passwords and locks nobody for them."""
+    who = server.by_hand("kim", word := fresh())
+    phone = server.signed("kim", word, "phone")[1]
+    before = whole(who)
+    shut("kim")
+    time.sleep(12)
+    left = differing(before, whole(who), ("LastLoginDate", "LastActivityDate"))
+    held("the server counts wrong passwords and locks nobody, and nothing is written", before.get("Policy.LoginAttemptsBeforeLockout") == 5 and left == {"Policy.InvalidLoginAttemptCount": (0, 7)}, left)
+    held("no lock is told, the phone goes on and the password opens", not asked("locks")["locks"] and alive(phone) and opens("kim", word))
+
+
 def main():
     started(IMAGE)
     seen("version", server.answers().get("Version"))
@@ -397,7 +409,7 @@ def main():
         except Exception as why:
             held(case.__name__, False, repr(why))
     service = stopped(service)
-    for case in (lapsed, lambda: locked(pin)) if NATIVE == "jellyfin" else (lapsed,):
+    for case in {"10.11.11": (lapsed, never_locked), "12.4": (lapsed, lambda: locked(pin)), "emby": (lapsed,)}[KIND]:
         try:
             case()
         except Exception as why:
