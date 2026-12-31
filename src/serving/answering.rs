@@ -136,7 +136,7 @@ pub(super) async fn password(
             Chosen::ClaimedNotAlone => {
                 return answer(StatusCode::OK, &Said::ChosenNotAlone(name));
             }
-            Chosen::Unsure => return answer(StatusCode::OK, &Said::Unsure(name)),
+            Chosen::Unsure { .. } => return answer(StatusCode::OK, &Said::Unsure(name)),
             Chosen::Used => return answer(StatusCode::OK, &Said::Standing(Standing::Accepted)),
             Chosen::NotOpen => {
                 return answer(StatusCode::OK, &Said::Standing(Standing::NoLongerOpen))

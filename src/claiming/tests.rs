@@ -51,6 +51,8 @@ struct House {
     patience: Mutex<usize>,
     /// Whether the password from before opens the account beside the one that was set.
     both: bool,
+    /// Whether somebody's wrong passwords keep the account locked from the change on.
+    besieged: bool,
     happened: Mutex<Vec<String>>,
 }
 
@@ -78,6 +80,7 @@ impl House {
             late: Mutex::new(0),
             patience: Mutex::new(usize::MAX),
             both: false,
+            besieged: false,
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -177,6 +180,9 @@ impl Person for House {
                 put(&self.password, String::clone(&INTERIM));
             }
             *late = late.saturating_sub(1);
+        }
+        if self.besieged && self.password() != *INTERIM {
+            return Err(Not::Given);
         }
         let mut patience = self.patience.lock().map_err(|_| Not::Answered)?;
         if *patience == 0 {
@@ -333,7 +339,10 @@ async fn after_one_nobody_can_be_certain_of_the_invitation_is_good_for_another()
             ..House::invited()
         };
         let (unsure, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
-        assert_eq!((unsure, finished(&claims)), (Chosen::Unsure, Some(false)));
+        assert_eq!(
+            (unsure, finished(&claims)),
+            (Chosen::Unsure { said_yes: false }, Some(false))
+        );
 
         let (silent, claims) = house.choose_one(&CHOSEN, claims).await;
         assert_eq!(
@@ -465,13 +474,13 @@ async fn a_change_the_server_did_not_answer_is_looked_into_and_never_guessed() {
         (Change::Refused, Chosen::Unchanged, None, INTERIM.as_str()),
         (
             Change::RefusedThenGone,
-            Chosen::Unsure,
+            Chosen::Unsure { said_yes: false },
             Some(false),
             INTERIM.as_str(),
         ),
         (
             Change::Garbled,
-            Chosen::Unsure,
+            Chosen::Unsure { said_yes: false },
             Some(false),
             "neither of the two",
         ),

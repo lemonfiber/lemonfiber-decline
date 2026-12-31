@@ -23,14 +23,15 @@ const APART: Duration = Duration::from_millis(500);
 /// in as `name`. Where the old one opens it still, the new one is set again.
 ///
 /// To offer the old one is a wrong password at the server, which counts it. Where that has the
-/// server lock the account, it is let in again after the last look.
+/// server lock the account, it is let in again after the last look. `said_yes` is whether the
+/// server answered that the new one was set.
 pub(super) async fn proved(
     name: &str,
     invitation: &Invitation,
     words: (&str, &str),
-    server: &impl Person,
+    (server, said_yes): (&impl Person, bool),
 ) -> Set {
-    let came = looked(name, &invitation.account, words, server).await;
+    let came = looked(name, &invitation.account, words, (server, said_yes)).await;
     let _ = server.let_in(&invitation.account).await;
     came
 }
@@ -40,7 +41,7 @@ async fn looked(
     name: &str,
     account: &str,
     (interim, chosen): (&str, &str),
-    server: &impl Person,
+    (server, mut said_yes): (&impl Person, bool),
 ) -> Set {
     let mut proofs = 0;
     for left in (0..LOOKS).rev() {
@@ -48,15 +49,13 @@ async fn looked(
         match server.sign_in(name, interim).await {
             Ok(Some(signed)) => {
                 proofs = 0;
-                if left > 0 {
-                    let _ = server.choose(&signed, interim, chosen).await;
-                }
+                said_yes = left > 0 && server.choose(&signed, interim, chosen).await.is_ok();
                 let _ = server.sign_out(signed).await;
                 if left == 0 {
                     return if opens(name, chosen, server).await == Some(false) {
                         Set::Not(Chosen::Unchanged)
                     } else {
-                        Set::NotKnown
+                        Set::NotKnown { said_yes }
                     };
                 }
                 continue;
@@ -71,7 +70,7 @@ async fn looked(
             return Set::Took;
         }
     }
-    Set::NotKnown
+    Set::NotKnown { said_yes }
 }
 
 /// Whether `password` opens the account that signs in as `name`, where the server says.

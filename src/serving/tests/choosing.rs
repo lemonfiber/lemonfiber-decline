@@ -74,6 +74,8 @@ enum Odd {
     Refuses,
     /// It answers for another account than the one asked for.
     Another,
+    /// It answers that the account is locked from the moment its password was changed.
+    Besieged,
 }
 
 type House = Arc<Mutex<Kept>>;
@@ -154,6 +156,11 @@ async fn written(State(house): State<House>, Json(policy): Json<Value>) -> Statu
 async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (StatusCode, Json<Value>) {
     if !answers(&house, "sign in") {
         return (SILENT, Json(Value::Null));
+    }
+    if with(&house, |house| {
+        house.odd == Odd::Besieged && house.password != INTERIM
+    }) {
+        return (StatusCode::FORBIDDEN, Json(Value::Null));
     }
     let session = with(&house, |house| {
         if who.get("Pw") != Some(&json!(house.password)) {
@@ -710,6 +717,37 @@ async fn on_emby_the_link_works_through_a_lock_and_an_account_that_is_off_stays_
         assert_eq!(ana.password(), password);
         assert!(ana.contract().locks().await.is_err());
     }
+}
+
+/// Wrong passwords keep an account on Emby locked at every look, so the page is not certain. The
+/// account is let be as its person's all the same: its code's end does not shut them out, and the
+/// lock is lifted.
+#[tokio::test]
+async fn on_emby_wrong_passwords_that_never_stop_shut_nobody_out_of_what_they_chose() {
+    let ana = Invited::by("emby-besieged", true);
+    with(&ana.house, |house| {
+        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+        house.odd = Odd::Besieged;
+    });
+    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
+    ana.config.write(File::Server, &server.written());
+
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert("LockedOutDate".to_owned(), json!(1_798_488_279_559_i64));
+        }
+    });
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(ana.policy("LockedOutDate"), json!(0));
+
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    assert!(ana.chooses(&OURS).await.contains("used already"));
+    let claims = ana.claims();
+    let claim = claims.of(&TokenHash::of(SECRET));
+    assert_eq!(claim.map(|claim| claim.finished), Some(true));
+    assert_eq!(ana.password(), *MINE);
 }
 
 /// A media server handed over that cannot be read back is never replaced by the usual one.

@@ -295,6 +295,17 @@ impl Waiting {
         self
     }
 
+    /// These, with the account that waits under `token` opened by a password of its person's own,
+    /// and by no one-time code.
+    #[must_use]
+    pub(crate) fn theirs(mut self, token: &TokenHash) -> Self {
+        for wait in self.kept.iter_mut().filter(|one| &one.token == token) {
+            wait.own = Own::Set;
+            wait.ended = None;
+        }
+        self
+    }
+
     /// These, with `settling` in place of what was kept of its account.
     #[must_use]
     pub(crate) fn chosen(mut self, settling: Settling) -> Self {

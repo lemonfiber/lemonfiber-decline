@@ -443,7 +443,8 @@ def pressed():
         held(f"{prefix}: the code opens none any more", not any(one["code"] for one in found))
         held(f"{prefix}: no session of the code goes on", not any(one["sessions"] for one in found))
         late = 25 if stubborn and NATIVE == "emby" else 0
-        held(f"{prefix}: the chosen password opens every one", all(one["said"] == "Your password is set" and one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
+        held(f"{prefix}: what the page says of each is so", all(one["said"] == "Your password is set" or (late and one["said"] == "It is not certain that your password is set") for one in found), [one["said"] for one in found])
+        held(f"{prefix}: the chosen password opens every one", all(one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
 
 
 def waking():

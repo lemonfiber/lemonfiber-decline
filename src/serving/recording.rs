@@ -17,14 +17,19 @@ pub(super) struct Records<'a>(pub(super) &'a Path);
 impl Records<'_> {
     /// The account that waits under `token` recorded as signed in to by this service
     /// at `last_in`, and as one whose person `chose` a password and is waited for, where they
-    /// did. Nothing where the record of waiting accounts cannot be read.
+    /// did. Where only the media server says so, it is `theirs` on its word, and a one-time code
+    /// that ended there is none any more. Nothing where the record of waiting accounts cannot be
+    /// read.
     pub(super) async fn entered(
         &self,
         token: &TokenHash,
         last_in: Option<u64>,
-        chose: Option<Settling>,
+        (chose, theirs): (Option<Settling>, bool),
     ) -> Result<bool, Unreadable> {
-        let waiting = self.waiting().await?.entered(token, last_in);
+        let mut waiting = self.waiting().await?.entered(token, last_in);
+        if theirs {
+            waiting = waiting.theirs(token);
+        }
         let waiting = match chose {
             Some(settling) => waiting.chosen(settling),
             None => waiting,

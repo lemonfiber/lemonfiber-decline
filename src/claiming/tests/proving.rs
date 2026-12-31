@@ -74,7 +74,10 @@ async fn where_neither_password_opens_the_account_nothing_is_said_to_be_unchange
 
     let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
-    assert_eq!((came, finished(&claims)), (Chosen::Unsure, Some(false)));
+    assert_eq!(
+        (came, finished(&claims)),
+        (Chosen::Unsure { said_yes: false }, Some(false))
+    );
 }
 
 /// Both open it, so that the chosen one does nothing was not seen either.
@@ -87,5 +90,23 @@ async fn where_both_passwords_open_the_account_nothing_is_said_to_be_unchanged()
 
     let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
-    assert_eq!((came, finished(&claims)), (Chosen::Unsure, Some(false)));
+    assert_eq!(
+        (came, finished(&claims)),
+        (Chosen::Unsure { said_yes: false }, Some(false))
+    );
+}
+
+/// Wrong passwords keep the account locked at every look, so neither was seen to open it. That
+/// the server said it was set is kept.
+#[tokio::test(start_paused = true)]
+async fn an_account_locked_at_every_look_is_not_certain_and_the_servers_yes_is_kept() {
+    let house = House {
+        besieged: true,
+        ..House::invited()
+    };
+
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!(came, Chosen::Unsure { said_yes: true });
+    assert_eq!(finished(&claims), Some(false));
 }

@@ -13,7 +13,7 @@ use crate::formats::decline::{Invitation, Table};
 use crate::formats::waiting::{Own, Settling, Wait};
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Locking as _, Short};
-use crate::media::{normalised, MediaServer};
+use crate::media::{normalised, MediaServer, Server as _};
 use crate::waiting::Noting as _;
 
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
@@ -82,15 +82,19 @@ pub(crate) async fn claimed(
         let claims = Records(&service.settings.config).claims().await;
         let token = TokenHash::of(&secret);
         if came == Chosen::Unchanged && claims.is_ok_and(|one| begun(&one, &token) == Some(true)) {
-            Chosen::Unsure
+            Chosen::Unsure { said_yes: false }
         } else {
             came
         }
     });
-    claiming.await.unwrap_or(Chosen::Unsure)
+    claiming.await.unwrap_or(Chosen::Unsure { said_yes: false })
 }
 
 /// [`claimed`], where the caller holds the lock on what is recorded.
+///
+/// Wrong passwords that never stop can keep an account locked at every look. Where the media
+/// server keeps no log that tells whose password moved, its yes then counts for one thing: the
+/// account is let be as its person's, since to end its one-time code would shut them out.
 async fn taken(
     service: &Service,
     (at, by): (u64, ChosenAt),
@@ -147,14 +151,16 @@ async fn taken(
         Ok(Some(account)) => account.last_in,
         Ok(None) | Err(_) => Some(u64::MAX),
     };
-    let chose = matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone).then(|| Settling {
+    let likely = came == Chosen::Unsure { said_yes: true } && !server.logs_by_account();
+    let chose = likely || matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone);
+    let chose = chose.then(|| Settling {
         token: token.clone(),
         account: invitation.account.clone(),
         last_in,
         at,
     });
     if chose.is_some() || matches!(read, Ok(Some(_))) {
-        let _ = records.entered(&token, last_in, chose).await;
+        let _ = records.entered(&token, last_in, (chose, likely)).await;
     }
     let _ = sought(service, &server, at).await;
     Ok(came)

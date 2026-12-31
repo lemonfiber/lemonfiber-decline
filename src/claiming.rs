@@ -63,7 +63,11 @@ pub(crate) enum Chosen {
     /// The invitation was used already.
     Used,
     /// Whether the password was set could not be made certain, and the invitation stays open.
-    Unsure,
+    Unsure {
+        /// Whether the media server said that it was, and the one from before was not seen to
+        /// open the account since.
+        said_yes: bool,
+    },
     /// The account cannot be claimed with it.
     NotOpen,
     /// The password is too short, and nothing changed.
@@ -125,7 +129,7 @@ pub(crate) async fn chosen(
             );
             (Chosen::ClaimedNotAlone, finished)
         }
-        Set::NotKnown => (Chosen::Unsure, begun),
+        Set::NotKnown { said_yes } => (Chosen::Unsure { said_yes }, begun),
         Set::Not(Chosen::Used) if claims.of(&invitation.token).is_some() => {
             let finished = begun.clone().with(Claim {
                 finished: true,
@@ -189,7 +193,11 @@ enum Set {
     /// Nothing was asked of the account, since nobody could be signed in to it.
     NotTried,
     /// Which of the two opens the account could not be told.
-    NotKnown,
+    NotKnown {
+        /// Whether the server said that it was, and the one from before was not seen to open the
+        /// account since.
+        said_yes: bool,
+    },
 }
 
 /// `chosen` set in place of `interim` by the person who signs in as `name`.
@@ -208,9 +216,9 @@ async fn set(
         let _ = server.sign_out(signed).await;
         return Set::Not(Chosen::NotOpen);
     }
-    let _ = server.choose(&signed, interim, chosen).await;
+    let said_yes = server.choose(&signed, interim, chosen).await.is_ok();
     let _ = server.sign_out(signed).await;
-    proving::proved(name, invitation, (interim, chosen), server).await
+    proving::proved(name, invitation, (interim, chosen), (server, said_yes)).await
 }
 
 #[cfg(test)]
