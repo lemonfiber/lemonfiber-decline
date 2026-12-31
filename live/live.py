@@ -294,7 +294,11 @@ def lapsed():
     window = 30
     secret, _, never = invited("hal", window=window)
     used, code, television_of = invited("ivy", code=True, window=window)
+    time.sleep(1.2)
     television = server.signed("ivy", code, "television")[1]
+    _, at_once, hasty = invited("ivo", code=True, window=window)
+    server.signed("ivo", at_once, "television")
+    seen("a code used at once: issued, last sign-in", (TABLE[-1]["issued"], server.user(hasty).get("LastLoginDate")))
     hers = server.by_hand("mia", fresh())
     chosen_for_her = whole(hers)
     held("an account made by hand has the choices made for it", chosen_for_her.get("Policy.EnableAllFolders") is False and chosen_for_her.get("Configuration.SubtitleLanguagePreference") == "dut")
@@ -313,8 +317,8 @@ def lapsed():
         links.append(offered(name, who, word, window=window, keep=True))
     seen("last sign-in, last activity of each reset", [(before[who].get("LastLoginDate"), before[who].get("LastActivityDate")) for who in (hers, been)])
     held("nobody was ever in the one", not any(before[hers].get(one) for one in ("LastLoginDate", "LastActivityDate")))
-    until(lambda: all(came_to(who) for who in (never, hers, been, theirs, television_of)), 150)
-    seen("what each came to", {name: came_to(who) for name, who in (("made for it, never used", never), ("made by hand, never used", hers), ("made by hand, used", been), ("chosen in time", theirs), ("its code used", television_of))})
+    until(lambda: all(came_to(who) for who in (never, hers, been, theirs, television_of, hasty)), 150)
+    seen("what each came to", {name: came_to(who) for name, who in (("made for it, never used", never), ("made by hand, never used", hers), ("made by hand, used", been), ("chosen in time", theirs), ("its code used", television_of), ("its code used at once", hasty))})
     if NATIVE == "jellyfin":
         everybody = server.call("/Users", token=server.key)[1]
         held("one made for its invitation and never used is gone", came_to(never) == "removed" and server.call(f"/Users/{never}", token=server.key)[0] == 404 and not any(same(one["Id"], never) for one in everybody))
