@@ -4,10 +4,10 @@
 //! opens. The service signs in with it as the person, sets the password they chose, and signs
 //! out: the key this service holds sets no password.
 //!
-//! **A claim is recorded before the account is touched.** The media server takes the second
-//! of two changes as readily as the first, so the record is what makes one of them the only
-//! one. It is taken back only where it is certain that nothing changed, and one that was cut
-//! off stands: whether the password took is then not known, and the invitation counts as used.
+//! **A claim is recorded before the account is touched**, so one that was cut off is known of. It
+//! is taken back only where it was seen that nothing changed. Where that is not known it stands as
+//! begun, and the invitation stays open: the password it opened the account with either still
+//! does, and can be replaced, or opens nothing any more, and the claim is finished by that.
 
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::Invitation;
@@ -60,13 +60,15 @@ pub(crate) enum Chosen {
     Claimed,
     /// The same, and a session opened with the password from before may still be open.
     ClaimedNotAlone,
-    /// The invitation was used already, or whether this use of it took is not known.
+    /// The invitation was used already.
     Used,
+    /// Whether the password was set could not be made certain, and the invitation stays open.
+    Unsure,
     /// The account cannot be claimed with it.
     NotOpen,
     /// The password is too short, and nothing changed.
     TooShort(u32),
-    /// The media server did not do it, and nothing changed.
+    /// The media server did not do it, and nothing changed since the claim on record, if any.
     Unchanged,
 }
 
@@ -80,7 +82,10 @@ pub(crate) async fn chosen(
     server: &(impl Server + Person),
     recording: &impl Recording,
 ) -> (Chosen, Claims) {
-    if claims.of(&invitation.token).is_some() {
+    if claims
+        .of(&invitation.token)
+        .is_some_and(|claim| claim.finished)
+    {
         return (Chosen::Used, claims);
     }
     if too_short(chosen, least) {
@@ -120,19 +125,38 @@ pub(crate) async fn chosen(
             );
             (Chosen::ClaimedNotAlone, finished)
         }
-        Set::NotKnown => (Chosen::Used, begun),
-        Set::Not(why) => {
-            if recording.record(&claims).await {
-                (why, claims)
-            } else {
-                eprintln!(
-                    "decline: no password was set and the record says one was begun, so that \
-                     invitation counts as used"
-                );
-                (Chosen::Used, begun)
-            }
+        Set::NotKnown => (Chosen::Unsure, begun),
+        Set::Not(Chosen::Used) if claims.of(&invitation.token).is_some() => {
+            let finished = begun.clone().with(Claim {
+                finished: true,
+                ..claim
+            });
+            taken_back(Chosen::Used, (finished, begun), recording).await
         }
+        Set::Not(why) => {
+            let before = if why == Chosen::Unchanged {
+                claims.without(&invitation.token)
+            } else {
+                claims
+            };
+            taken_back(why, (before, begun), recording).await
+        }
+        Set::NotTried => taken_back(Chosen::Unchanged, (claims, begun), recording).await,
     }
+}
+
+/// `why` nothing was chosen, and the claims as they stand then, or as they were `begun` where that
+/// could not be recorded.
+async fn taken_back(
+    why: Chosen,
+    (then, begun): (Claims, Claims),
+    recording: &impl Recording,
+) -> (Chosen, Claims) {
+    if recording.record(&then).await {
+        return (why, then);
+    }
+    eprintln!("decline: no password was set, and the record says that one may have been");
+    (why, begun)
 }
 
 /// Whether `chosen` has fewer characters than `least`.
@@ -159,9 +183,12 @@ async fn claimable(invitation: &Invitation, server: &impl Server) -> Result<Stri
 enum Set {
     /// It was.
     Took,
-    /// It was not, for this reason.
+    /// It was not, for this reason. [`Chosen::Unchanged`] where the one from before was seen to
+    /// open the account still, and the chosen one not to.
     Not(Chosen),
-    /// The server did not say, and could not be asked.
+    /// Nothing was asked of the account, since nobody could be signed in to it.
+    NotTried,
+    /// Which of the two opens the account could not be told.
     NotKnown,
 }
 
@@ -175,7 +202,7 @@ async fn set(
     let signed = match server.sign_in(name, interim).await {
         Ok(Some(signed)) => signed,
         Ok(None) => return Set::Not(Chosen::Used),
-        Err(_) => return Set::Not(Chosen::Unchanged),
+        Err(_) => return Set::NotTried,
     };
     if normalised(&signed.account) != normalised(&invitation.account) {
         let _ = server.sign_out(signed).await;

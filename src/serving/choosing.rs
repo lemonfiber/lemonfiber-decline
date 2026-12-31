@@ -8,13 +8,13 @@ use super::looking::sought;
 use super::recording::Records;
 use super::{media_server, now, Service};
 use crate::claiming::{chosen, too_short, Chosen};
-use crate::formats::claim::ChosenAt;
+use crate::formats::claim::{ChosenAt, Claims};
 use crate::formats::decline::{Invitation, Table};
-use crate::formats::waiting::Settling;
+use crate::formats::waiting::{Own, Settling, Wait};
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Locking as _, Short};
 use crate::media::{normalised, MediaServer};
-use crate::policy::{with, ALLOWED};
+use crate::waiting::Noting as _;
 
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
 /// is told instead. The media server is not asked. A record of refusals or lapses that cannot
@@ -27,7 +27,8 @@ pub(super) async fn standing<'a>(
     let Some(invitation) = table.find(token) else {
         return Ok(Err(Chosen::NotOpen));
     };
-    if records.claims().await?.of(token).is_some() {
+    let begun = begun(&records.claims().await?, token);
+    if begun == Some(false) {
         return Ok(Err(Chosen::Used));
     }
     let over = !invitation.open_at(at)
@@ -44,10 +45,16 @@ pub(super) async fn standing<'a>(
             .of(token)
             .is_some();
     Ok(if over {
-        Err(Chosen::NotOpen)
+        Err(begun.map_or(Chosen::NotOpen, |_| Chosen::Used))
     } else {
         Ok(invitation)
     })
+}
+
+/// Whether the claim made with the invitation `token` opens was begun and not finished, so that
+/// it is not known what became of it; nothing where none was made.
+fn begun(claims: &Claims, token: &TokenHash) -> Option<bool> {
+    claims.of(token).map(|claim| !claim.finished)
 }
 
 /// The password `wanted` chosen `by` whoever holds `secret`, one at a time, in a task of its
@@ -63,12 +70,19 @@ pub(crate) async fn claimed(
     let claiming = tokio::spawn(async move {
         let _recording = service.recording.lock().await;
         let came = taken(&service, (now(), by), (&secret, &wanted)).await;
-        came.unwrap_or_else(|unreadable| {
+        let came = came.unwrap_or_else(|unreadable| {
             eprintln!("decline: no password was chosen, because {unreadable}");
             Chosen::Unchanged
-        })
+        });
+        let claims = Records(&service.settings.config).claims().await;
+        let token = TokenHash::of(&secret);
+        if came == Chosen::Unchanged && claims.is_ok_and(|one| begun(&one, &token) == Some(true)) {
+            Chosen::Unsure
+        } else {
+            came
+        }
     });
-    claiming.await.unwrap_or(Chosen::Used)
+    claiming.await.unwrap_or(Chosen::Unsure)
 }
 
 /// [`claimed`], where the caller holds the lock on what is recorded.
@@ -142,8 +156,12 @@ async fn taken(
 }
 
 /// The way for the invitation's own password cleared: a hold for wrong passwords or the end of
-/// a one-time code lifted, and whether the media server took that. The code's end stands on
-/// record until the password was chosen, so where none was, the next look ends it again.
+/// a one-time code lifted, and any number of wrong passwords allowed, and whether the media server
+/// took that. The code's end stands on record until the password was chosen, so where none was,
+/// the next look ends it again.
+///
+/// Whether the old password is refused is told by offering it, which is a wrong one, so none may
+/// lock the account by then. The number it allowed is noted before it is written.
 async fn opened(
     records: &Records<'_>,
     server: &MediaServer,
@@ -160,16 +178,34 @@ async fn opened(
     }
     let (locks, waiting) = (records.locks().await?, records.waiting().await?);
     let held = locks.aside(&invitation.account);
-    let ended = waiting.ended(&invitation.account);
+    let ended = waiting.ended(&invitation.account).cloned();
     let provider = held
         .map(|aside| aside.provider.as_str())
-        .or_else(|| ended.and_then(|ended| ended.provider.as_deref()));
-    let Some(mut policy) = server.dialect.opened(&account.policy, provider) else {
-        return Ok(true);
-    };
-    if let Some(aside) = held {
-        policy = with(policy, [(ALLOWED, aside.allowed.into())]);
+        .or_else(|| ended.as_ref().and_then(|ended| ended.provider.as_deref()));
+    let mut policy = server.dialect.opened(&account.policy, provider);
+    let number = held
+        .map(|aside| aside.allowed)
+        .or_else(|| server.dialect.allowed(&account.policy, None, true));
+    if let Some(number) = number {
+        let wait = Wait {
+            token: invitation.token.clone(),
+            account: invitation.account.clone(),
+            allowed: waiting.allowed(&invitation.account).or(Some(number)),
+            since: now(),
+            opened: true,
+            last_in: account.last_in,
+            own: Own::NotAsked,
+            ended,
+        };
+        if !records.note(&waiting.with(wait)).await {
+            return Ok(false);
+        }
+        policy = server
+            .dialect
+            .widened(policy.as_ref().unwrap_or(&account.policy));
     }
-    let taken = server.rewrite(&invitation.account, policy).await;
-    Ok(taken.is_ok())
+    match policy {
+        Some(policy) => Ok(server.rewrite(&invitation.account, policy).await.is_ok()),
+        None => Ok(true),
+    }
 }

@@ -729,14 +729,19 @@ async fn a_claim_cut_off_never_leaves_a_code_working() {
     }
 }
 
-/// With no code there is nothing anybody could still type.
+/// The invitation stays open, so wrong passwords lock nothing until it is over.
 #[tokio::test]
-async fn a_claim_cut_off_with_no_code_gives_the_number_back() {
+async fn a_claim_cut_off_with_no_code_gives_the_number_back_once_its_invitation_is_over() {
     let house = House::invited();
     let books = Books::offering(false);
     let (waiting, _) = house.look(&books, Waiting::default()).await;
 
-    let (waiting, _) = house.look(&books.begun(), waiting).await;
+    let begun = books.begun();
+    let (waiting, _) = house.look(&begun, waiting).await;
+    assert_eq!(house.field(ALLOWED), Some(json!(-1)));
+
+    let lapsed = begun.lapsed(Outcome::Left(Left::Claimed));
+    let (waiting, _) = house.look(&lapsed, waiting).await;
 
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
     assert!(waiting.kept.is_empty());

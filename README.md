@@ -30,7 +30,9 @@ changes nothing.
 - **Choosing a password** signs in as that person with the password the link
   opens, sets the one they chose, and signs out again. Of two people who try at
   once, one succeeds and the other reads that the invitation was used. The
-  lemonfiber app's own claim goes the same way.
+  lemonfiber app's own claim goes the same way. The page says that the password is
+  set only once it opens the account and the one before it does not. Where that
+  cannot be told, it says so, and the invitation stays open.
 - **Declining** switches the account off and records that, which lemonfiber tells
   the operator.
 - Whoever opens an address that is not, or no longer, an open invitation gets one

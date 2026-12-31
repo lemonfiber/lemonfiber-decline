@@ -178,7 +178,7 @@ impl Declining for Holding {
             .await
             {
                 Chosen::Claimed | Chosen::ClaimedNotAlone => Claiming::Claimed,
-                Chosen::Used => Claiming::Used,
+                Chosen::Used | Chosen::Unsure => Claiming::Used,
                 Chosen::NotOpen => Claiming::NotOpen,
                 Chosen::TooShort(least) => Claiming::TooShort { least },
                 Chosen::Unchanged => Claiming::Unchanged,

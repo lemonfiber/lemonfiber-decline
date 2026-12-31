@@ -1,6 +1,6 @@
 //! What is done where the media server says that a password was set and the old one is back.
 
-use super::{finished, put, Chosen, Claims, House, CHOSEN, INTERIM};
+use super::{finished, put, Change, Chosen, Claims, House, CHOSEN, INTERIM};
 
 fn changes(house: &House) -> usize {
     let happened = house.happened();
@@ -45,4 +45,34 @@ async fn a_password_that_never_stays_was_not_chosen() {
 
     assert_eq!((came, finished(&claims)), (Chosen::Unchanged, None));
     assert_eq!(house.password(), *INTERIM);
+}
+
+/// The old password offered to see whether it is refused is a wrong one, and may be the last one
+/// the server takes before it locks the account. The person finds it open all the same.
+#[tokio::test(start_paused = true)]
+async fn looking_whether_the_old_password_is_refused_never_leaves_the_account_locked() {
+    for left in 1..=6 {
+        let house = House::invited();
+        put(&house.patience, left);
+
+        let (came, _) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+        assert_eq!(came, Chosen::Claimed, "{left}");
+        assert_eq!(house.password(), *CHOSEN);
+        let still = house.patience.lock().map(|patience| *patience).ok();
+        assert!(still > Some(0), "{left}");
+    }
+}
+
+/// Neither opens it, so that nothing changed was not seen.
+#[tokio::test(start_paused = true)]
+async fn where_neither_password_opens_the_account_nothing_is_said_to_be_unchanged() {
+    let house = House {
+        change: Change::Garbled,
+        ..House::invited()
+    };
+
+    let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!((came, finished(&claims)), (Chosen::Unsure, Some(false)));
 }

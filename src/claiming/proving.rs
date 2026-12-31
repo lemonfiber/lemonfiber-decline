@@ -21,9 +21,24 @@ const APART: Duration = Duration::from_millis(500);
 
 /// What came of setting `chosen` in place of `interim` on the account of `invitation`, which signs
 /// in as `name`. Where the old one opens it still, the new one is set again.
+///
+/// To offer the old one is a wrong password at the server, which counts it. Where that has the
+/// server lock the account, it is let in again after the last look.
 pub(super) async fn proved(
     name: &str,
     invitation: &Invitation,
+    words: (&str, &str),
+    server: &impl Person,
+) -> Set {
+    let came = looked(name, &invitation.account, words, server).await;
+    let _ = server.let_in(&invitation.account).await;
+    came
+}
+
+/// What the looks tell.
+async fn looked(
+    name: &str,
+    account: &str,
     (interim, chosen): (&str, &str),
     server: &impl Person,
 ) -> Set {
@@ -38,14 +53,18 @@ pub(super) async fn proved(
                 }
                 let _ = server.sign_out(signed).await;
                 if left == 0 {
-                    return Set::Not(Chosen::Unchanged);
+                    return if opens(name, chosen, server).await == Some(false) {
+                        Set::Not(Chosen::Unchanged)
+                    } else {
+                        Set::NotKnown
+                    };
                 }
+                continue;
             }
-            Ok(None) if opens(name, chosen, server).await => proofs += 1,
-            Ok(None) => proofs = 0,
-            Err(_) => {
+            Ok(None) if opens(name, chosen, server).await == Some(true) => proofs += 1,
+            Ok(None) | Err(_) => {
                 proofs = 0;
-                let _ = server.let_in(&invitation.account).await;
+                let _ = server.let_in(account).await;
             }
         }
         if proofs == PROOFS {
@@ -55,11 +74,12 @@ pub(super) async fn proved(
     Set::NotKnown
 }
 
-/// Whether `password` opens the account that signs in as `name`.
-async fn opens(name: &str, password: &str, server: &impl Person) -> bool {
-    let Ok(Some(signed)) = server.sign_in(name, password).await else {
-        return false;
-    };
-    let _ = server.sign_out(signed).await;
-    true
+/// Whether `password` opens the account that signs in as `name`, where the server says.
+async fn opens(name: &str, password: &str, server: &impl Person) -> Option<bool> {
+    let signed = server.sign_in(name, password).await.ok()?;
+    let opened = signed.is_some();
+    if let Some(signed) = signed {
+        let _ = server.sign_out(signed).await;
+    }
+    Some(opened)
 }

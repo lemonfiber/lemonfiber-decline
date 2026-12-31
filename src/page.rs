@@ -42,6 +42,8 @@ pub(crate) enum Said<'a> {
     Chosen(String),
     /// The same, and that a device signed in before that may still be.
     ChosenNotAlone(String),
+    /// That it is not certain whether the password of the account called this was set.
+    Unsure(String),
     /// Where the invitation stands, where it is not open.
     Standing(Standing),
     /// That nothing can be told now, whoever asks.
@@ -56,6 +58,16 @@ pub(crate) fn page(said: &Said<'_>) -> String {
         Said::Asked(asked) => ("Choose your password", form(asked)),
         Said::Chosen(name) => ("Your password is set", chosen(name, "")),
         Said::ChosenNotAlone(name) => ("Your password is set", chosen(name, NOT_ALONE)),
+        Said::Unsure(name) => (
+            "It is not certain that your password is set",
+            format!(
+                "<p>First try to sign in as <strong>{}</strong> with the password you just chose, \
+                 at the address in your invitation.</p>\n\
+                 <p>If that doesn't work, open your invitation again and choose a password once \
+                 more. If that doesn't help either, ask whoever sent it.</p>",
+                escaped(name)
+            ),
+        ),
         Said::Standing(standing) => stands(standing),
         Said::Untold => (
             "The house is not answering right now",

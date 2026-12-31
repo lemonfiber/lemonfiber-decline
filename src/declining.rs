@@ -57,12 +57,15 @@ fn open<'a>(token: &TokenHash, now: u64, on: &On<'a>) -> Result<&'a Invitation, 
     let Some(invitation) = on.table.find(token) else {
         return Err(Standing::NoLongerOpen);
     };
-    if on.claims.of(token).is_some() {
+    let claim = on.claims.of(token);
+    if claim.is_some_and(|claim| claim.finished) {
         Err(Standing::Accepted)
     } else if on.refusals.of(token).is_some() {
         Err(Standing::AlreadyDeclined)
     } else if invitation.open_at(now) && on.lapses.of(token).is_none() {
         Ok(invitation)
+    } else if claim.is_some() {
+        Err(Standing::Accepted)
     } else {
         Err(Standing::NoLongerOpen)
     }
@@ -96,7 +99,10 @@ pub(crate) async fn declinable<'a>(
         .await
     {
         Ok(false) => Ok((invitation, account)),
-        Err(Not::Given) if !server.logs_by_account() => Ok((invitation, account)),
+        Err(Not::Given) if !server.logs_by_account() => match on.claims.of(token) {
+            Some(_) => Err(Standing::Accepted),
+            None => Ok((invitation, account)),
+        },
         Ok(true) => Err(Standing::Accepted),
         Err(_) => Err(Standing::Silent),
     }

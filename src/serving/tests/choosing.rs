@@ -31,7 +31,8 @@ mod handing;
 
 const SECRET: &str = "the-secret-of-the-link";
 const INTERIM: &str = "bcdfghjkmn";
-const SET: &str = "Your password is set";
+const SET: &str = "<h1>Your password is set";
+const UNSURE: &str = "It is not certain that your password is set";
 const SHUT: &str = "This invitation is no longer open";
 const UNCHANGED: &str = "Your password was not changed.";
 
@@ -54,6 +55,8 @@ struct Kept {
     silent_after: usize,
     opens: &'static str,
     odd: Odd,
+    /// How many wrong passwords the account allowed at each wrong one.
+    wrong: Vec<Value>,
 }
 
 /// What a media server does that it should not, or seldom does.
@@ -153,6 +156,10 @@ async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (Status
         return (SILENT, Json(Value::Null));
     }
     let session = with(&house, |house| {
+        if who.get("Pw") != Some(&json!(house.password)) {
+            let allows = house.policy.get("LoginAttemptsBeforeLockout").cloned();
+            house.wrong.push(allows.unwrap_or_default());
+        }
         (who.get("Pw") == Some(&json!(house.password)) && opens(house))
             .then(|| json!({"User": {"Id": house.opens}, "AccessToken": "session"}))
     });
@@ -266,6 +273,7 @@ impl Invited {
             silent_after: usize::MAX,
             opens: "known",
             odd: Odd::Nothing,
+            wrong: Vec::new(),
         }));
         let server = served(&config, keeping(&house));
         let limit = Limit {
@@ -351,6 +359,12 @@ impl Invited {
         assert_eq!(self.policy(NUMBER), json!(5));
     }
 
+    /// Every wrong password the service offered itself came while they locked nothing.
+    fn offered_wrong_ones_freely(&self) {
+        let wrong = with(&self.house, |house| std::mem::take(&mut house.wrong));
+        assert_eq!(wrong, [json!(-1), json!(-1)]);
+    }
+
     fn claims(&self) -> Claims {
         Claims::read(&self.config.read(File::Claims)).unwrap_or_default()
     }
@@ -370,6 +384,7 @@ async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
 
     assert!(said.contains(SET), "{said}");
     assert_eq!(ana.password(), *MINE);
+    ana.offered_wrong_ones_freely();
     ana.settles().await;
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
@@ -456,6 +471,7 @@ async fn a_code_used_on_a_television_ends_and_the_link_still_takes_a_password() 
 
     assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+    ana.offered_wrong_ones_freely();
     ana.settles().await;
 }
 
@@ -527,6 +543,7 @@ async fn a_hold_for_wrong_passwords_does_not_stand_in_the_way_of_the_link() {
 
     assert_eq!(ana.password(), *MINE);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
+    ana.offered_wrong_ones_freely();
     assert_eq!(looked(&ana.service, at + 901).await, Ok(()));
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
 }
@@ -589,7 +606,10 @@ async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsa
         } else if said.contains(SET) {
             assert!(took, "{silent_after}");
         } else {
-            assert!(said.contains("used already"), "{silent_after} {said}");
+            assert!(said.contains(UNSURE), "{silent_after} {said}");
+            let again = ana.chooses(&MINE).await;
+            let expected = if took { "used already" } else { SET };
+            assert!(again.contains(expected), "{silent_after} {again}");
         }
     }
 }
@@ -738,18 +758,20 @@ async fn an_account_the_media_server_no_longer_holds_is_not_open() {
     assert!(ana.claims().claims.is_empty());
 }
 
-/// Where neither password opens the account afterwards, whether somebody has it is not known,
-/// so the invitation counts as used.
+/// Where neither password opens the account afterwards, whether somebody has it is not known, and
+/// the page says so. The invitation stays open.
 #[tokio::test]
-async fn a_change_that_left_neither_password_counts_as_used() {
+async fn a_change_that_left_neither_password_is_not_said_to_have_taken_or_not() {
     let ana = Invited::new("neither");
     with(&ana.house, |house| house.odd = Odd::SetsAnother);
 
-    assert!(ana.chooses(&MINE).await.contains("used already"));
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
 
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(false));
+    let (_, page, _) = ana.sends(&format!("/invitation/{SECRET}"), "", false).await;
+    assert!(page.contains("Choose your password"));
 }
 
 /// A record of locks that was lost is made up from the server's list, where an account whose

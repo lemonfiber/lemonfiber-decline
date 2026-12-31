@@ -143,6 +143,16 @@ fn a_chosen_password_says_who_to_sign_in_as() {
 }
 
 #[test]
+fn a_password_that_may_not_be_set_is_to_be_tried_first() {
+    let shown = page(&Said::Unsure("<Ana>".to_owned()));
+
+    assert!(shown.contains("<h1>It is not certain that your password is set</h1>"));
+    assert!(shown.contains("First try to sign in as <strong>&lt;Ana&gt;</strong>"));
+    assert!(shown.contains("open your invitation again") && shown.contains("ask whoever sent it."));
+    assert!(!shown.contains("not changed") && !shown.contains("<form"));
+}
+
+#[test]
 fn an_invitation_that_is_not_open_says_the_approved_words_and_offers_nothing() {
     for (standing, heading, words) in [
         (

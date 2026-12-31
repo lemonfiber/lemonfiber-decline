@@ -252,13 +252,13 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
 
     /// How the invitation `wait` waits under stands.
     ///
-    /// A claim that was begun and not finished may have left the one-time code in place, so it
-    /// gives nothing back where there was one.
+    /// A claim that was begun and not finished leaves the invitation open, and may have left a
+    /// one-time code in place, so it gives nothing back.
     fn over(&self, wait: &Wait) -> Over {
         let row = self.known.table.find(&wait.token);
         let code = row.is_some_and(|row| row.code) || wait.ended.is_some();
         let claim = self.known.claims.of(&wait.token);
-        if claim.is_some_and(|claim| claim.finished || !code) {
+        if claim.is_some_and(|claim| claim.finished) {
             return if self.settles(wait) {
                 Over::Settling
             } else {
@@ -283,13 +283,13 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// has to also after its window closed, until that was acted on: somebody may have signed in
     /// with it while nobody looked.
     ///
-    /// So has one with a code whose claim was cut off, though a hold is on record that the claim
-    /// lifted. Where the record of lapses cannot be read, which closed ones were acted on is not
-    /// known, so none of them begins to wait.
+    /// So has one whose claim was cut off, though a hold is on record that the claim lifted.
+    /// Where the record of lapses cannot be read, which closed ones were acted on is not known,
+    /// so none of them begins to wait.
     fn opens(&self, invitation: &Invitation) -> bool {
         let known = self.known;
         let claim = known.claims.of(&invitation.token);
-        let cut = invitation.code && claim.is_some_and(|claim| !claim.finished);
+        let cut = claim.is_some_and(|claim| !claim.finished);
         let open = invitation.open_at(self.now);
         ((invitation.code && known.lapses.is_some()) || (open && self.applies(invitation)))
             && self.waiting.of(&invitation.token).is_none()

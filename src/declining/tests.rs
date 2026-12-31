@@ -165,11 +165,47 @@ async fn an_account_answered_for_under_another_id_is_not_declined() {
     assert!(server.disabled().is_empty());
 }
 
-/// An invitation a password was chosen with, or begun to be, is used, also once its window
-/// closed.
+/// Where the server does not say whose password was changed, an account somebody may have chosen
+/// a password for is not switched off.
+#[tokio::test]
+async fn a_claim_that_may_have_taken_is_not_declined_where_the_server_cannot_tell() {
+    let mut server = Fake::holding(false, false);
+    server.claimed = Err(Not::Given);
+    server.logs = false;
+    let begun = Claims::default().with(Claim {
+        token: TokenHash::of("token"),
+        account: "8c7a".to_owned(),
+        name: "Ana".to_owned(),
+        at: 1_400,
+        by: ChosenAt::Page,
+        finished: false,
+    });
+    for (claims, declinable_now) in [(Claims::default(), true), (begun, false)] {
+        let on = On {
+            table: &table(),
+            refusals: &Refusals::default(),
+            lapses: &Lapses::default(),
+            claims: &claims,
+        };
+
+        let came = declinable(&TokenHash::of("token"), 1_500, &on, &server).await;
+
+        assert_eq!(came.is_ok(), declinable_now);
+        assert!(declinable_now || came.err() == Some(Standing::Accepted));
+    }
+}
+
+/// An invitation a password was chosen with is used, also once its window closed. One where that
+/// is not known is open until then.
 #[test]
 fn an_invitation_somebody_chose_a_password_with_is_used() {
-    for (finished, now) in [(true, 1_500), (false, 1_500), (true, 3_000)] {
+    let open = Standing::Open("Ana".to_owned());
+    for (finished, now, stands) in [
+        (true, 1_500, Standing::Accepted),
+        (false, 1_500, open),
+        (true, 3_000, Standing::Accepted),
+        (false, 3_000, Standing::Accepted),
+    ] {
         let claims = Claims::default().with(Claim {
             token: TokenHash::of("token"),
             account: "8c7a".to_owned(),
@@ -185,10 +221,7 @@ fn an_invitation_somebody_chose_a_password_with_is_used() {
             claims: &claims,
         };
 
-        assert_eq!(
-            standing(&TokenHash::of("token"), now, &on),
-            Standing::Accepted
-        );
+        assert_eq!(standing(&TokenHash::of("token"), now, &on), stands);
     }
 }
 
