@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:5a6bf22fd0a43f49dc8ad4c8495acfa3fe7a4ecd5bfc4773e5177e5302be85d3",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:76315e8bc26eb3a718a383792360aeff6e0d1050beb4cdf00a952cb5f2b66698",
   "note": "The case's media server key and certificate pins, written whole and owner-only into the service's configuration directory.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/hold", "accept": "application/json"},
   "response": {
