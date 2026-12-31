@@ -133,6 +133,12 @@ fn a_chosen_password_says_who_to_sign_in_as() {
     assert!(shown.contains("Sign in now as <strong>Ana</strong>") && !shown.contains("<form"));
     assert!(shown.contains("your account is locked, wait a few minutes and try again."));
     assert!(shown.contains("ask whoever sent the invitation."));
+    assert!(!shown.contains("may still be."));
+
+    let shown = page(&Said::ChosenNotAlone("Ana".to_owned()));
+    assert!(shown.contains("<h1>Your password is set</h1>"));
+    assert!(shown.contains("signed in to your account before may still be."));
+    assert!(shown.contains("for a new one and choose a password again."));
     assert!(shown.contains("at the address in your invitation."));
 }
 

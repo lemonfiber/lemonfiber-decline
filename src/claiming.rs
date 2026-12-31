@@ -57,6 +57,8 @@ pub(crate) trait Recording {
 pub(crate) enum Chosen {
     /// The account is theirs, under the password they chose.
     Claimed,
+    /// The same, and a session opened with the password from before may still be open.
+    ClaimedNotAlone,
     /// The invitation was used already, or whether this use of it took is not known.
     Used,
     /// The account cannot be claimed with it.
@@ -108,13 +110,14 @@ pub(crate) async fn chosen(
             if !recording.record(&finished).await {
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
             }
-            if !ending::ended(&name, invitation, chosen, server).await {
-                eprintln!(
-                    "decline: a password was chosen, and a device signed in with the one before it \
-                     may still be; setting another in the media server ends that"
-                );
+            if ending::ended(&name, invitation, chosen, server).await {
+                return (Chosen::Claimed, finished);
             }
-            (Chosen::Claimed, finished)
+            eprintln!(
+                "decline: a password was chosen, and a device signed in with the one before it may \
+                 still be; another invitation for that person, used, ends that"
+            );
+            (Chosen::ClaimedNotAlone, finished)
         }
         Set::NotKnown => (Chosen::Used, begun),
         Set::Not(why) => {

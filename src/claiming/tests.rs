@@ -21,6 +21,8 @@ fn letters(first: char, last: char) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
     Made,
+    MadeOnce,
+    MadeThenShut,
     MadeUnanswered,
     Refused,
     RefusedThenGone,
@@ -39,6 +41,8 @@ struct House {
     /// How many sessions each look finds from the last on, nothing where the server ends every
     /// one itself.
     open: Mutex<Option<Vec<Result<usize, Not>>>>,
+    /// How many passwords a session outlives that no look finds.
+    hidden: Mutex<usize>,
     happened: Mutex<Vec<String>>,
 }
 
@@ -61,6 +65,7 @@ impl House {
             gone: Mutex::new(false),
             records: Mutex::new(usize::MAX),
             open: Mutex::new(None),
+            hidden: Mutex::new(0),
             happened: Mutex::new(Vec::new()),
         }
     }
@@ -165,13 +170,28 @@ impl Person for House {
 
     async fn choose(&self, _signed: &SignedIn, _current: &str, chosen: &str) -> Result<(), Not> {
         self.note("changed");
+        let first = self.password() == *INTERIM;
+        if let Ok(mut hidden) = self.hidden.lock() {
+            *hidden = hidden.saturating_sub(1);
+        }
         match self.change {
-            Change::Made | Change::MadeUnanswered => put(&self.password, chosen.to_owned()),
+            Change::Made | Change::MadeOnce | Change::MadeUnanswered => {
+                put(&self.password, chosen.to_owned())
+            }
+            Change::MadeThenShut => {
+                put(&self.password, chosen.to_owned());
+                put(&self.gone, true);
+            }
             Change::RefusedThenGone => put(&self.gone, true),
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
             Change::Refused => {}
         }
-        if self.change == Change::Made {
+        let made = match self.change {
+            Change::Made | Change::MadeThenShut => true,
+            Change::MadeOnce => first,
+            _ => false,
+        };
+        if made {
             Ok(())
         } else {
             Err(Not::Answered)

@@ -132,6 +132,9 @@ pub(super) async fn password(
     let wrong = if typed.password == typed.again {
         match claimed(service, ChosenAt::Page, (token.clone(), typed.password)).await {
             Chosen::Claimed => return answer(StatusCode::OK, &Said::Chosen(name)),
+            Chosen::ClaimedNotAlone => {
+                return answer(StatusCode::OK, &Said::ChosenNotAlone(name));
+            }
             Chosen::Used => return answer(StatusCode::OK, &Said::Standing(Standing::Accepted)),
             Chosen::NotOpen => {
                 return answer(StatusCode::OK, &Said::Standing(Standing::NoLongerOpen))

@@ -128,7 +128,7 @@ async fn taken(
         Ok(Some(account)) => account.last_in,
         Ok(None) | Err(_) => Some(u64::MAX),
     };
-    let chose = (came == Chosen::Claimed).then(|| Settling {
+    let chose = matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone).then(|| Settling {
         token: token.clone(),
         account: invitation.account.clone(),
         last_in,

@@ -40,6 +40,8 @@ pub(crate) enum Said<'a> {
     Asked(Asked<'a>),
     /// That the password of the account called this was set.
     Chosen(String),
+    /// The same, and that a device signed in before that may still be.
+    ChosenNotAlone(String),
     /// Where the invitation stands, where it is not open.
     Standing(Standing),
     /// That nothing can be told now, whoever asks.
@@ -52,17 +54,8 @@ pub(crate) enum Said<'a> {
 pub(crate) fn page(said: &Said<'_>) -> String {
     let (heading, body) = match said {
         Said::Asked(asked) => ("Choose your password", form(asked)),
-        Said::Chosen(name) => (
-            "Your password is set",
-            format!(
-                "<p>Sign in now as <strong>{}</strong> with the password you just chose, at the \
-                 address in your invitation.</p>\n\
-                 <p>If it says that your account is locked, wait a few minutes and try again. If \
-                 that doesn't help, ask whoever sent the invitation.</p>\n\
-                 <p>You can close this page. This invitation is used now.</p>",
-                escaped(name)
-            ),
-        ),
+        Said::Chosen(name) => ("Your password is set", chosen(name, "")),
+        Said::ChosenNotAlone(name) => ("Your password is set", chosen(name, NOT_ALONE)),
         Said::Standing(standing) => stands(standing),
         Said::Untold => (
             "The house is not answering right now",
@@ -79,6 +72,23 @@ pub(crate) fn page(said: &Said<'_>) -> String {
          <meta name=\"referrer\" content=\"no-referrer\">\n\
          <title>{heading} - {TITLE}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n\
          <h1>{heading}</h1>\n{body}\n</main>\n</body>\n</html>\n"
+    )
+}
+
+/// What is said where a device that was signed in with the password from before may still be.
+const NOT_ALONE: &str = "<p>A device that was signed in to your account before may still be. To \
+                         sign it out, ask whoever sent the invitation for a new one and choose a \
+                         password again.</p>\n";
+
+/// What somebody called `name` does with the password they chose, `more` said with it.
+fn chosen(name: &str, more: &str) -> String {
+    format!(
+        "<p>Sign in now as <strong>{}</strong> with the password you just chose, at the address in \
+         your invitation.</p>\n\
+         <p>If it says that your account is locked, wait a few minutes and try again. If that \
+         doesn't help, ask whoever sent the invitation.</p>\n{more}\
+         <p>You can close this page. This invitation is used now.</p>",
+        escaped(name)
     )
 }
 
