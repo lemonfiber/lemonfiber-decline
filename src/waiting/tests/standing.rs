@@ -175,12 +175,31 @@ async fn an_account_the_server_would_not_open_again_is_opened_at_a_later_look() 
     });
     let claimed = books.claimed();
 
-    put(&house.writing, Err(Not::Given));
-    let (waiting, ended) = house.look(&claimed, waiting).await;
-    assert_eq!(ended, Ok(()));
-    assert!(waiting.ended("known").is_some());
+    let mut waiting = waiting;
+    for (not, ends) in [(Not::Given, Ok(())), (Not::Answered, Err(Short::Silent))] {
+        put(&house.writing, Err(not));
+        let ended;
+        (waiting, ended) = house.look(&claimed, waiting).await;
+        assert_eq!(ended, ends);
+        assert!(waiting.ended("known").is_some());
+    }
     put(&house.writing, Ok(()));
     let _ = house.look(&claimed, waiting).await;
 
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+}
+
+/// The account is gone by the time it could be told whether its password took, so nobody is
+/// waited for.
+#[tokio::test]
+async fn nobody_is_waited_for_in_an_account_that_is_gone() {
+    let house = House::invited();
+    let books = Books::offering(false);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    put(&house.policy, None);
+
+    let (waiting, ended) = house.look(&books.begun(), waiting).await;
+
+    assert_eq!(ended, Ok(()));
+    assert!(waiting.settling.is_empty());
 }

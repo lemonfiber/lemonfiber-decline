@@ -19,11 +19,9 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
         account: &Account,
     ) -> Result<bool, Short> {
         let number = self.dialect.allowed(&account.policy, None, true);
-        if number.is_some() {
-            if number != wait.allowed {
-                wait.allowed = number;
-                self.noted(self.waiting.clone().with(wait.clone())).await?;
-            }
+        if number.is_some() && number != wait.allowed {
+            wait.allowed = number;
+            self.noted(self.waiting.clone().with(wait.clone())).await?;
         }
         let widened = number.and_then(|_| self.dialect.widened(&account.policy));
         if let Some(policy) = widened {
