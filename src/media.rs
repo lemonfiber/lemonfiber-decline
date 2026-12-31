@@ -8,6 +8,7 @@
 //! locked; nothing a browser sends is passed through but the password it chose.
 
 use lemonfiber_pinned::Https;
+use lemonfiber_ports::service::Reaching;
 use reqwest::StatusCode;
 use serde_json::Value;
 
@@ -106,6 +107,9 @@ pub(crate) struct MediaServer {
     pub(crate) client: reqwest::Client,
 }
 
+/// Where the server tells of itself what it tells only the holder of a key.
+const HELD_BACK: &str = "/System/Info";
+
 /// Where the server answers with its log.
 const LOG: &str = "/System/ActivityLog/Entries";
 
@@ -148,6 +152,15 @@ impl MediaServer {
             .joined(path)
             .map(|joined| joined.as_url().clone())
             .ok_or(Silent)
+    }
+
+    /// Whether the server answers and takes the key, asked by what only the holder of one is told.
+    pub(crate) async fn reached(&self) -> Reaching {
+        match self.get(HELD_BACK, &[]).await {
+            Ok(Some(_)) => Reaching::Answered,
+            Ok(None) | Err(Not::Keyed | Not::Given) => Reaching::Refused,
+            Err(Not::Answered) => Reaching::Silent,
+        }
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Option<Value>, Not> {

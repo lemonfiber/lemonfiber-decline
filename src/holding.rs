@@ -17,7 +17,7 @@ use lemonfiber_pinned::Https;
 use lemonfiber_ports::service::{
     ActedOn, ClaimMade, ClaimedAt, Claiming, Claims as Made, CodeUsed, Declined, Declining,
     Failure, HoldAside, Invitations, KeyHeld, Lapsed, LeftBecause, LockStanding, LockUntold,
-    LockedOut, LockedOuts, LocksOf, TakenBack, UnreadLock,
+    LockedOut, LockedOuts, LocksOf, Reaching, TakenBack, UnreadLock,
 };
 
 use crate::claiming::Chosen;
@@ -30,7 +30,7 @@ use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::waiting::Waiting;
 use crate::formats::{Pins, Unreadable};
 use crate::locking::Short;
-use crate::serving::{acted_on, claimed, read_first, Service};
+use crate::serving::{acted_on, claimed, media_server, read_first, Service};
 
 /// The name the service gives itself in a failure.
 const SERVICE: &str = "decline";
@@ -231,6 +231,13 @@ impl Declining for Holding {
 
     async fn page(&self) -> Result<String, Failure> {
         Ok(crate::serving::PAGE.to_owned())
+    }
+
+    async fn reaches(&self) -> Result<Reaching, Failure> {
+        Ok(match media_server(&self.0.settings).await {
+            Some(server) => server.reached().await,
+            None => Reaching::Unheld,
+        })
     }
 }
 

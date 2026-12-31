@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use lemonfiber_ports::sealing::{seal, Bound};
-use lemonfiber_ports::service::{ClaimedAt, Claiming, Declining as _};
+use lemonfiber_ports::service::{ClaimedAt, Claiming, Declining as _, Reaching};
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 
@@ -175,6 +175,21 @@ async fn signs_in(State(house): State<House>, Json(who): Json<Value>) -> (Status
     })
 }
 
+/// What it tells of itself to the holder of a key alone.
+async fn tells(State(house): State<House>, headers: HeaderMap) -> (StatusCode, Json<Value>) {
+    if !answers(&house, "tell") {
+        return (SILENT, Json(Value::Null));
+    }
+    let held = headers
+        .get("authorization")
+        .and_then(|one| one.to_str().ok());
+    if held.is_some_and(|held| held.contains("Token=\"the-key\"")) {
+        (StatusCode::OK, Json(json!({"Version": "12.4"})))
+    } else {
+        (StatusCode::UNAUTHORIZED, Json(Value::Null))
+    }
+}
+
 async fn chooses(
     State(house): State<House>,
     headers: HeaderMap,
@@ -224,6 +239,7 @@ fn keeping(house: &House) -> Router {
         .route("/Sessions/Logout", post(signs_out))
         .route("/Sessions", get(|| async { Json(json!([])) }))
         .route("/System/ActivityLog/Entries", get(logged))
+        .route("/System/Info", get(tells))
         .with_state(house.clone())
 }
 
@@ -748,6 +764,26 @@ async fn on_emby_wrong_passwords_that_never_stop_shut_nobody_out_of_what_they_ch
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
     assert_eq!(ana.password(), *MINE);
+}
+
+/// Whether it can do its work is asked of the media server each time, changing nothing there.
+#[tokio::test]
+async fn it_says_whether_the_media_server_answers_and_takes_its_key() {
+    let ana = Invited::new("reaches");
+    let reaches = || async { ana.contract().reaches().await.ok() };
+
+    assert_eq!(reaches().await, Some(Reaching::Answered));
+    ana.config.write(File::Key, "another-key\n");
+    assert_eq!(reaches().await, Some(Reaching::Refused));
+    assert_eq!(ana.asked(), ["tell", "tell"]);
+
+    with(&ana.house, |house| house.silent_after = 0);
+    assert_eq!(reaches().await, Some(Reaching::Silent));
+    let elsewhere = ActsOn::at(Dialect::Jellyfin, NOWHERE.to_owned());
+    ana.config.write(File::Server, &elsewhere.written());
+    assert_eq!(reaches().await, Some(Reaching::Silent));
+    ana.config.write(File::Key, "");
+    assert_eq!(reaches().await, Some(Reaching::Unheld));
 }
 
 /// A media server handed over that cannot be read back is never replaced by the usual one.

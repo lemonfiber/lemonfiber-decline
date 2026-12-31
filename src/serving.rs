@@ -252,7 +252,7 @@ async fn doubt(
 /// The media server the core handed over last, or else the one `settings` name, reached with
 /// the key and over TLS pinned to the certificates held, or nothing where any of these cannot
 /// be had: the key is never sent where the certificate cannot be pinned.
-async fn media_server(settings: &Settings) -> Option<MediaServer> {
+pub(crate) async fn media_server(settings: &Settings) -> Option<MediaServer> {
     let (dialect, base) = acted_on(settings).await?;
     let key = read(&settings.config, File::Key)
         .await
