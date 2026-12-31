@@ -295,3 +295,24 @@ async fn a_password_is_not_tried_again_for_ever() {
 
     assert_eq!(finished(&ana), Some(false));
 }
+
+/// Somebody signs in with their code as soon as the media server is back from a silence. The
+/// first look it answers ends the code.
+#[tokio::test]
+async fn a_code_used_right_after_a_silence_ends_at_the_first_look_that_is_answered() {
+    let ana = Invited::by("silent-code", true);
+    let at = now();
+    with(&ana.house, |house| house.silent_after = 0);
+    for later in [0, 10, 20, 30, 40, 50] {
+        let ended = looked(&ana.service, at + later).await;
+        assert_eq!(ended, Err(Short::Silent), "{later}");
+    }
+    with(&ana.house, |house| {
+        house.silent_after = usize::MAX;
+        house.signed_in = Some(at + 51);
+    });
+
+    assert_eq!(looked(&ana.service, at + 60).await, Ok(()));
+
+    assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
+}

@@ -9,7 +9,7 @@ KIND = sys.argv[1]
 IMAGE, NATIVE = {"10.11.11": (JELLYFIN_10, "jellyfin"), "12.4": (JELLYFIN_12, "jellyfin"), "emby": (EMBY, "emby")}[KIND]
 CONFIG, KEY, WRONG, SECRETS = pathlib.Path("/tmp/decline"), secrets.token_urlsafe(32), [], []
 LOG, FAILED, TABLE = open("/tmp/decline.log", "w"), [], []
-server = Server(NATIVE)
+server, AWAY = Server(NATIVE), threading.Event()
 
 
 def held(what, ok, more=""):
@@ -41,6 +41,8 @@ def forwarded():
                 pass
 
     def met(plain):
+        if AWAY.is_set():
+            return plain.close()
         try:
             inside = context.wrap_socket(plain, server_side=True)
             outside = socket.create_connection(("127.0.0.1", 18096))
@@ -213,6 +215,20 @@ def the_code():
     said = page(secret, "/password", {"password": chosen, "again": chosen})
     held("the link still lets them choose", opens("cas", chosen), said[1])
     held("and the code stays dead", not opens("cas", code))
+
+
+def after_a_silence():
+    """The service reaches no media server for over a minute, and a code is used as soon as it does again."""
+    _, code, who = invited("cem", code=True)
+    time.sleep(12)
+    AWAY.set()
+    time.sleep(75)
+    held("nothing is known of a server that is away", "the media server does not answer" in open("/tmp/decline.log").read())
+    AWAY.clear()
+    television = server.signed("cem", code, "television")[1]
+    took = until(lambda: any(same(one["account"], who) for one in asked("claims")["codes"]), 90)
+    held("a code used right after the server was away ends within fifteen seconds", bool(television) and took is not None and took <= 15, took)
+    held("it opens nothing any more either, and the television stays signed in", not opens("cem", code) and alive(television))
 
 
 def declined():
@@ -657,7 +673,7 @@ def main():
     (CONFIG / "lemonfiber.key").write_text(KEY)
     service = run()
     hold(pin, "everybody")
-    for case in (the_page, by_contract, the_code, declined, guessed, let_go, crowded):
+    for case in (the_page, by_contract, the_code, after_a_silence, declined, guessed, let_go, crowded):
         try:
             case()
         except Exception as why:

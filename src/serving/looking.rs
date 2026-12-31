@@ -4,6 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use super::recording::Records;
 use super::{doubt, fresh, media_server, now, Service};
 use crate::claiming::Recording as _;
@@ -17,36 +19,31 @@ use crate::locking::{Beneath, Keeping as _, Locking as _, Short};
 use crate::media::{normalised, MediaServer, Server as _};
 use crate::waiting::{Known, Noting as _};
 
-/// How often the service looks for accounts the media server locked.
+/// How long after a look began the next one does.
 pub(super) const LOOK: Duration = Duration::from_secs(10);
 
-/// The longest it waits between two looks while the media server does not answer.
-pub(super) const LOOK_AT_MOST: Duration = Duration::from_mins(1);
+/// The least time between two looks, where one took longer than [`LOOK`].
+pub(super) const LEAST: Duration = Duration::from_secs(1);
 
 /// Look for accounts the media server locked for wrong passwords, and let each in again
-/// when its time is over, for as long as the service runs. One look is out at a time; while
-/// the server does not answer they grow rarer, and that is said once when it begins and once
-/// when it ends.
+/// when its time is over, for as long as the service runs.
 pub(crate) async fn locking(service: Arc<Service>) {
-    let mut wait = LOOK;
+    over_and_over(async || looked(&service, now()).await).await;
+}
+
+/// `look` again and again, one at a time, [`LOOK`] from the start of one to the start of the next
+/// whatever became of it: a one-time code used as soon as the media server answers again ends no
+/// later than any other. That looks begin to end early is said once, and once when it is over.
+pub(super) async fn over_and_over(look: impl AsyncFn() -> Result<(), Short>) {
     let mut short = None;
     loop {
-        let ended = looked(&service, now()).await.err();
+        let began = Instant::now();
+        let ended = look().await.err();
         if ended != short {
             eprintln!("decline: {}", said(ended));
             short = ended;
         }
-        wait = wait_after(wait, ended);
-        tokio::time::sleep(wait).await;
-    }
-}
-
-/// How long to wait after a look that `ended` early or did not, `waited` before it.
-pub(super) fn wait_after(waited: Duration, ended: Option<Short>) -> Duration {
-    if ended.is_none() {
-        LOOK
-    } else {
-        (waited * 2).min(LOOK_AT_MOST)
+        tokio::time::sleep(LOOK.saturating_sub(began.elapsed()).max(LEAST)).await;
     }
 }
 

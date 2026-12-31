@@ -7,7 +7,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use super::super::looking::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
+use super::super::looking::{locking, looked, over_and_over, said, LEAST, LOOK};
 use super::{asked, now, passed, served, service, Config, NOWHERE};
 use crate::formats::decline::{
     File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
@@ -314,14 +314,48 @@ async fn a_look_that_could_not_be_recorded_says_so_and_the_next_one_goes_on() {
     assert!(!off(&policy));
 }
 
-#[test]
-fn looks_grow_rarer_while_the_server_is_silent_and_go_back_once_it_answers() {
-    let silent = Some(Short::Silent);
+/// When each look began, from the first, the media server not answering the first `silent` of
+/// them and each taking `long`.
+async fn begun(silent: usize, long: Duration) -> Vec<Duration> {
+    let first = tokio::time::Instant::now();
+    let looks = Mutex::new(Vec::new());
+    let look = async || {
+        let so_far = looks.lock().map_or(0, |mut looks| {
+            looks.push(first.elapsed());
+            looks.len()
+        });
+        tokio::time::sleep(long).await;
+        if so_far > silent {
+            Ok(())
+        } else {
+            Err(Short::Silent)
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_mins(5), over_and_over(look)).await;
+    looks.into_inner().unwrap_or_default()
+}
 
-    assert_eq!(wait_after(LOOK, silent), LOOK * 2);
-    assert_eq!(wait_after(LOOK * 4, silent), LOOK_AT_MOST);
-    assert_eq!(wait_after(LOOK_AT_MOST, silent), LOOK_AT_MOST);
-    assert_eq!(wait_after(LOOK_AT_MOST, None), LOOK);
+/// However long the media server was silent, it is asked as often as ever, so a one-time code
+/// used right after it answers again ends as soon as any other. A call it leaves hanging holds up
+/// no look that comes after it.
+#[tokio::test(start_paused = true)]
+async fn a_media_server_that_was_silent_is_looked_at_as_often_as_one_that_never_was() {
+    let calls = [
+        (Duration::ZERO, LOOK),
+        (Duration::from_secs(4), LOOK),
+        (LOOK, LOOK + LEAST),
+    ];
+    for (long, apart) in calls {
+        for silent in [0, 1, 6, usize::MAX] {
+            let looks = begun(silent, long).await;
+
+            assert!(looks.len() > 20, "{silent} {long:?}: {looks:?}");
+            for pair in looks.windows(2) {
+                let between = pair.iter().rev().copied().reduce(|next, one| next - one);
+                assert_eq!(between, Some(apart), "{silent} {long:?}: {looks:?}");
+            }
+        }
+    }
 }
 
 #[test]
