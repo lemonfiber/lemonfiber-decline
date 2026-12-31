@@ -42,7 +42,8 @@ pub(crate) struct Claims {
     /// The shape this file is written in; [`FORMAT`] for this build.
     format: u32,
     /// Every claim made.
-    pub(crate) claims: Vec<Claim>,
+    #[serde(rename = "claims")]
+    pub(crate) made: Vec<Claim>,
     /// Each invitation whose password was set and did not stay, so that the media server may have
     /// it in its log that one was.
     #[serde(default)]
@@ -53,7 +54,7 @@ impl Default for Claims {
     fn default() -> Self {
         Self {
             format: FORMAT,
-            claims: Vec::new(),
+            made: Vec::new(),
             undone: Vec::new(),
         }
     }
@@ -62,21 +63,21 @@ impl Default for Claims {
 impl Claims {
     /// The claim made with the invitation `token` opens, begun or finished.
     pub(crate) fn of(&self, token: &TokenHash) -> Option<&Claim> {
-        self.claims.iter().find(|one| &one.token == token)
+        self.made.iter().find(|one| &one.token == token)
     }
 
     /// These, with `claim` in place of the one its invitation had.
     #[must_use]
     pub(crate) fn with(self, claim: Claim) -> Self {
         let mut claims = self.without(&claim.token);
-        claims.claims.push(claim);
+        claims.made.push(claim);
         claims
     }
 
     /// These, without the claim made with the invitation `token` opens.
     #[must_use]
     pub(crate) fn without(mut self, token: &TokenHash) -> Self {
-        self.claims.retain(|one| &one.token != token);
+        self.made.retain(|one| &one.token != token);
         self
     }
 

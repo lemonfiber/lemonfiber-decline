@@ -240,7 +240,7 @@ impl Books {
 
     fn begun(self) -> Self {
         let mut books = self.claimed();
-        for claim in &mut books.claims.claims {
+        for claim in &mut books.claims.made {
             claim.finished = false;
         }
         books

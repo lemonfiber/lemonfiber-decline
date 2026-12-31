@@ -132,18 +132,24 @@ async fn on_emby(after: u64, last_in: Option<u64>, locked: &Value, off: bool) ->
     house.field(LOCKED_AT)
 }
 
-/// Emby has no number to raise, so a lock is lifted until its person is in, for five minutes at
-/// most, and nothing is written where there is none or the account is off.
+/// Emby has no number to raise, so a lock is lifted until its person is in. One set within five
+/// minutes is, though the look that meets it comes after them, and nothing is written where there is none or the account is off.
 #[tokio::test]
 async fn on_emby_a_lock_is_lifted_until_whoever_chose_a_password_is_in() {
     let locked = json!(1_798_691_600_256_i64);
     let open = Some(json!(0));
     let there = Some(NOW);
     assert_eq!(on_emby(0, there, &locked, false).await, open);
-    assert_eq!(on_emby(FIVE_MINUTES - 1, there, &locked, false).await, open);
+    assert_eq!(
+        on_emby(FIVE_MINUTES + 19, there, &locked, false).await,
+        open
+    );
 
     let still = Some(locked.clone());
-    assert_eq!(on_emby(FIVE_MINUTES, there, &locked, false).await, still);
+    assert_eq!(
+        on_emby(FIVE_MINUTES + 20, there, &locked, false).await,
+        still
+    );
     assert_eq!(on_emby(10, Some(NOW + 3), &locked, false).await, still);
     assert_eq!(on_emby(0, there, &locked, true).await, still);
     let for_good = json!(4_000_000_000_000_i64);

@@ -193,7 +193,7 @@ impl Declining for Holding {
         let claims = self.kept(File::Claims, Claims::read).await?;
         let waiting = self.kept(File::Waiting, Waiting::read).await?;
         Ok(Made {
-            claims: claims.claims.iter().map(made).collect(),
+            claims: claims.made.iter().map(made).collect(),
             codes: waiting
                 .used
                 .into_iter()

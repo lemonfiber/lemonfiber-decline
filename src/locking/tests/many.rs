@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::super::{
     passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY, READ_AGAIN,
 };
-use super::{FELL, OWN};
+use super::{is_not_done_yet, FELL, OWN};
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::formats::server::Whose;
 use crate::media::{Account, By};
@@ -40,6 +40,8 @@ struct Street {
     down: Mutex<Option<Not>>,
     /// What the next write of an account comes to, where it fails: that one alone.
     cut: Mutex<Option<Not>>,
+    /// The accounts written since this was last asked.
+    written: Mutex<Vec<String>>,
 }
 
 impl Street {
@@ -86,7 +88,28 @@ impl Street {
             .unwrap_or_default()
     }
 
+    /// One pass, after which no account it wrote counts as held or let in again, and the next one,
+    /// which finds what that wrote.
     async fn pass(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
+        let _ = self.written();
+        let (locks, ended) = self.once(now, locks).await;
+        if ended.is_err() {
+            return (locks, ended);
+        }
+        for account in self.written() {
+            is_not_done_yet(now, &locks, &account);
+        }
+        self.once(now, locks).await
+    }
+
+    fn written(&self) -> Vec<String> {
+        let written = self.written.lock();
+        written
+            .map(|mut one| std::mem::take(&mut *one))
+            .unwrap_or_default()
+    }
+
+    async fn once(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
         let closed = |_: &str, _: u64| Some(false);
         passed(now, locks, self, self, (&Whose::Everybody, closed)).await
     }
@@ -164,6 +187,9 @@ impl Locking for Street {
         }
         if let Ok(mut policies) = self.policies.lock() {
             policies.insert(id.to_owned(), policy);
+        }
+        if let Ok(mut written) = self.written.lock() {
+            written.push(id.to_owned());
         }
         Ok(())
     }

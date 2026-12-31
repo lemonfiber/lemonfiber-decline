@@ -500,7 +500,7 @@ async fn two_that_differ_or_one_too_short_change_nothing_and_ask_the_server_noth
     }
 
     assert!(ana.asked().is_empty());
-    assert!(ana.claims().claims.is_empty());
+    assert!(ana.claims().made.is_empty());
     assert!(ana.chooses(&MINE).await.contains(SET));
 }
 
@@ -644,7 +644,7 @@ async fn of_two_claims_at_once_one_is_told_it_was_used() {
     };
     assert_eq!(app.ok(), Some(came));
     assert_eq!(ana.password(), password);
-    assert_eq!(ana.claims().claims.len(), 1);
+    assert_eq!(ana.claims().made.len(), 1);
 }
 
 #[tokio::test]
@@ -710,7 +710,7 @@ async fn without_a_key_no_password_is_chosen_and_the_invitation_stands() {
     let _ = std::fs::remove_file(ana.config.0.join(File::Key.name()));
 
     assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
-    assert!(ana.claims().claims.is_empty());
+    assert!(ana.claims().made.is_empty());
 }
 
 /// A record that is there and cannot be read never reads as empty.
@@ -888,7 +888,7 @@ async fn an_account_the_media_server_no_longer_holds_is_not_open() {
     with(&ana.house, |house| house.odd = Odd::Gone);
 
     assert!(ana.chooses(&MINE).await.contains(SHUT));
-    assert!(ana.claims().claims.is_empty());
+    assert!(ana.claims().made.is_empty());
 }
 
 /// Where neither password opens the account afterwards, whether somebody has it is not known, and

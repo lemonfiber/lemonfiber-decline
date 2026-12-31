@@ -7,7 +7,7 @@ use super::{within, Chosen};
 async fn whoever_waits_too_long_is_told_that_it_is_not_certain() {
     let (tell, told) = tokio::sync::oneshot::channel();
     let claiming = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_mins(1)).await;
         let _ = tell.send(());
         Chosen::Claimed
     });

@@ -176,3 +176,23 @@ async fn a_slow_server_is_not_looked_at_for_longer_than_whoever_chose_waits() {
     assert_eq!(came, Chosen::Unsure { said_yes: true });
     assert!(began.elapsed() < Duration::from_secs(80));
 }
+
+/// The server says no more just as the one typed now is tried, so which of the two counts is not
+/// known and is not said.
+#[tokio::test(start_paused = true)]
+async fn which_password_counts_is_not_said_where_the_one_typed_now_could_not_be_tried() {
+    let house = House {
+        besieged: true,
+        ..House::invited()
+    };
+    let (_, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+    let house = House {
+        password: Mutex::new(house.password()),
+        patience: Mutex::new(1),
+        ..House::invited()
+    };
+
+    let (came, claims) = house.choose_one(&CHOSEN, claims).await;
+
+    assert_eq!((came, finished(&claims)), (Chosen::Unchanged, Some(false)));
+}

@@ -1,5 +1,7 @@
 //! What is done about a session opened with the password from before.
 
+use std::time::Duration;
+
 use super::{put, Change, Chosen, Claims, House, Not, CHOSEN};
 
 /// A server that lists each of `open` sessions in turn, and none after them.
@@ -107,4 +109,16 @@ async fn an_account_nobody_gets_in_to_is_not_said_to_be_theirs_alone() {
     assert_eq!(came, Chosen::ClaimedNotAlone);
     assert_eq!(times(&happened, "let in 8c7a"), 9);
     assert_eq!(times(&happened, "changed"), 0);
+}
+
+/// Whoever chose waits for what is said, so no other password is begun once that has taken long.
+#[tokio::test(start_paused = true)]
+async fn a_slow_server_that_lists_somebody_is_given_up_on_sooner() {
+    let mut house = listing(&[Ok(1); 40]);
+    house.slow = Duration::from_secs(10);
+
+    let (came, happened) = after(&house).await;
+
+    assert_eq!(came, Chosen::ClaimedNotAlone);
+    assert_eq!(times(&happened, "changed"), 5);
 }

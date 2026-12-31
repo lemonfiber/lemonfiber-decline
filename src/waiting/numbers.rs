@@ -1,9 +1,14 @@
-//! How many wrong passwords an account allows while its invitation is open.
+//! How many wrong passwords an account allows while its invitation is open, and lifting a lock where
+//! the server keeps no number of them.
 
-use super::{Noting, Pass};
+use super::{Noting, Pass, SETTLING};
 use crate::formats::waiting::{Settling, Wait};
 use crate::locking::{Locking, Short};
 use crate::media::Account;
+
+/// How much longer than that a lock is lifted, in seconds: two looks, so that one the server set
+/// within that time is met.
+const LATEST: u64 = 20;
 
 impl<S: Locking, N: Noting> Pass<'_, S, N> {
     /// Wrong passwords locking nothing on the `account` of `wait`, and whether that was written. A
@@ -49,5 +54,34 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
             at,
         };
         self.noted(self.waiting.clone().chosen(watched)).await
+    }
+
+    /// Each account whose person chose a password and is not in yet let in again, where the server
+    /// locked it for wrong passwords and has no number of them to raise.
+    pub(super) async fn let_in(&self) -> Result<(), Short> {
+        if self.dialect.limits_accounts() {
+            return Ok(());
+        }
+        let early = |at: u64| self.now.saturating_sub(at) < self.settling();
+        for one in self.waiting.settling.iter().filter(|one| early(one.at)) {
+            let account = self.read(&one.account).await?;
+            let locked = |one: &Account| !one.disabled && self.dialect.is_locked(&one.policy);
+            let policy = account
+                .filter(locked)
+                .and_then(|one| self.dialect.opened(&one.policy, None));
+            if let Some(policy) = policy {
+                self.put(&one.account, policy).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// How long after a password was chosen its person is waited for at most, in seconds.
+    pub(super) const fn settling(&self) -> u64 {
+        if self.dialect.limits_accounts() {
+            SETTLING
+        } else {
+            SETTLING + LATEST
+        }
     }
 }

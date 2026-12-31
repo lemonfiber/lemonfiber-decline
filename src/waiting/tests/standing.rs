@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::{invitation, put, Books, House, NOW, OWN};
+use crate::formats::decline::{Table, LEAST};
 use crate::formats::lock::{Lock, SetAside, Standing};
 use crate::formats::waiting::{Settling, Waiting};
 use crate::formats::TokenHash;
@@ -146,8 +147,10 @@ async fn a_number_set_before_the_account_was_opened_is_the_one_that_comes_back()
 async fn a_code_that_ends_right_after_the_account_was_opened_stays_ended() {
     let mut house = House::code_used();
     let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
-    let mut again = Books::default();
-    again.table = crate::formats::decline::Table::of(12, vec![invitation("another", true)]);
+    let again = Books {
+        table: Table::of(LEAST, vec![invitation("another", true)]),
+        ..Books::default()
+    };
     let (waiting, _) = house.look(&again, waiting).await;
     house.last_in = Some(1_450);
 

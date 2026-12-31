@@ -120,6 +120,7 @@ async fn a_code_used_just_before_the_window_closed_is_looked_at_before_anything_
 async fn a_move_to_another_media_server_and_back_loses_nothing() {
     let ana = Invited::new("moved");
     assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
     let kept = ana.config.read(File::Waiting);
     assert!(kept.contains("known"));
     with(&ana.house, |house| house.odd = Odd::Gone);
@@ -487,7 +488,7 @@ async fn a_number_that_cannot_be_noted_is_not_raised_and_no_password_is_chosen()
 
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(5));
     assert_eq!(ana.password(), INTERIM);
-    assert!(ana.claims().claims.is_empty());
+    assert!(ana.claims().made.is_empty());
     let _ = std::fs::remove_dir(&in_the_way);
     assert!(ana.chooses(&MINE).await.contains(SET));
 }

@@ -146,7 +146,7 @@ async fn came_in(records: &Records<'_>, server: &MediaServer, at: u64) -> Result
     let (Ok(mut claims), Ok(table), Ok(waiting)) = read else {
         return Ok(());
     };
-    for claim in claims.claims.clone() {
+    for claim in claims.made.clone() {
         let row = table.find(&claim.token);
         let open = row.is_some_and(|row| !row.code && row.open_at(at));
         let Some(before) = waiting.settling_under(&claim.token) else {

@@ -38,7 +38,7 @@ fn an_invitation_has_one_claim_and_the_newest_stands() {
         .with(claim("two", false))
         .with(claim("one", true));
 
-    assert_eq!(claims.claims.len(), 2);
+    assert_eq!(claims.made.len(), 2);
     let one = claims.of(&TokenHash::of("one"));
     assert_eq!(one.map(|one| one.finished), Some(true));
 

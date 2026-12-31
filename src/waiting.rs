@@ -7,7 +7,7 @@
 //! goes on. Once a password was chosen the account opens again at once, and wrong passwords go on
 //! locking it for nobody until its person is in, for [`SETTLING`] at most: whoever still tries the
 //! old one would keep them out right after they were told that theirs is set. On a server without
-//! such a number a lock is lifted in that time. Where it is not certain that a password was set,
+//! such a number a lock set in that time is lifted. Where it is not certain that a password was set,
 //! the invitation stays open and wrong passwords go on locking nothing, until somebody is seen
 //! signing in after it moved: nobody was told the one from before.
 //!
@@ -192,7 +192,7 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
             if self.is_uncertain(&one.token) {
                 continue;
             }
-            let over = self.now.saturating_sub(one.at) >= SETTLING
+            let over = self.now.saturating_sub(one.at) >= self.settling()
                 || self.read(&one.account).await?.is_none_or(|account| {
                     let said = |at: Option<u64>| at != Some(u64::MAX);
                     said(one.last_in) && said(account.last_in) && account.last_in != one.last_in
@@ -213,26 +213,6 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
             && row.is_some_and(|row| row.open_at(self.now))
             && self.known.lapsed(token).is_none()
             && self.known.refusals.of(token).is_none()
-    }
-
-    /// Each account whose person chose a password and is not in yet let in again, where the server
-    /// locked it for wrong passwords and has no number of them to raise.
-    async fn let_in(&self) -> Result<(), Short> {
-        if self.dialect.limits_accounts() {
-            return Ok(());
-        }
-        let early = |at: u64| self.now.saturating_sub(at) < SETTLING;
-        for one in self.waiting.settling.iter().filter(|one| early(one.at)) {
-            let account = self.read(&one.account).await?;
-            let locked = |one: &Account| !one.disabled && self.dialect.is_locked(&one.policy);
-            let policy = account
-                .filter(locked)
-                .and_then(|one| self.dialect.opened(&one.policy, None));
-            if let Some(policy) = policy {
-                self.put(&one.account, policy).await?;
-            }
-        }
-        Ok(())
     }
 
     /// Whether the account of `wait` is still let be. Not where another invitation for it begins:

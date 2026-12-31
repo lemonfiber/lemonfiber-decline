@@ -52,7 +52,8 @@ somebody else's.
   goes on after they chose their password until they signed in with it, for five minutes at
   most. On Emby wrong passwords can lock the account while its invitation is open. The link
   works all the same, and a one-time code does not until the link is used. After they chose
-  their password a lock is lifted within ten seconds, for those same five minutes.
+  their password a lock set in those same five minutes is lifted at the next look. A later
+  one Emby lifts itself, after a minute, and the page says to wait a few minutes then.
   When it takes an invitation with a code from lemonfiber, it first reads when
   somebody was last in that account, and any other moment named later is the code
   being used. While the media server does not answer, it takes no such invitation.

@@ -288,12 +288,12 @@ impl Recording for House {
             return false;
         }
         *left -= 1;
-        self.note(match claims.claims.last() {
+        self.note(match claims.made.last() {
             None => "recorded nothing",
             Some(claim) if claim.finished => "recorded finished",
             Some(_) => "recorded begun",
         });
-        let finished = claims.claims.last().is_some_and(|claim| claim.finished);
+        let finished = claims.made.last().is_some_and(|claim| claim.finished);
         if finished && self.change == Change::MadeThenShut {
             put(&self.gone, true);
         }

@@ -557,7 +557,7 @@ def settling_on_emby(who, word, chose):
     lifted, stood = [], []
 
     def trying():
-        while time.time() - chose < 420 and not stood:
+        while time.time() - chose < 440 and not stood:
             began = time.time()
             while not policy(who).get("LockedOutDate") and time.time() - began < 30:
                 opens("settle-tried", "wrong")
@@ -572,12 +572,13 @@ def settling_on_emby(who, word, chose):
 
     def over():
         going.join()
-        held("within five minutes every lock is lifted within 25 seconds, up to the last", len(lifted) > 5 and all(took <= 25 for _, took in lifted) and 250 < lifted[-1][0], lifted)
-        held("and one that comes later stands for the 40 seconds it was looked at", bool(stood) and 270 < stood[0][0] < 340, stood)
+        held("within five minutes every lock is lifted within 25 seconds, up to the last", len(lifted) > 5 and all(took <= 25 for _, took in lifted) and 300 < lifted[-1][0], lifted)
+        held("and one that comes later stands for the 40 seconds it was looked at", bool(stood) and 300 < stood[0][0] < 360, stood)
         locked = [server.signed("settle-tried", one)[0] for one in (word, "wrong")]
         held("a locked account answers its own password as it does a wrong one, and never that it is wrong", locked == [403, 403], locked)
-        server.policy(who, LockedOutDate=0, InvalidLoginAttemptCount=0)
-        held("the chosen password opens it once the lock is off", opens("settle-tried", word))
+        time.sleep(max(0, chose + stood[0][0] + 70 - time.time()))
+        took = until(lambda: opens("settle-tried", word), 60)
+        held("Emby lets it in again by itself, a minute after the lock, and the chosen password opens it", took is not None, (round(time.time() - chose - stood[0][0]), policy(who).get("LockedOutDate")))
 
     return over
 

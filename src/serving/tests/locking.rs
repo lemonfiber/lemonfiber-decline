@@ -96,10 +96,14 @@ async fn an_account_the_server_locked_is_held_and_let_in_again_after_a_quarter_o
 
     assert_eq!(looked(&service, at + 5).await, Ok(()));
     assert!(!off(&policy));
+    assert!(matches!(standing(&config), Some(Standing::Taking(_))));
+    assert_eq!(looked(&service, at + 15).await, Ok(()));
     assert!(matches!(standing(&config), Some(Standing::Held(_))));
     assert_eq!(config.mode(File::Locks), 0o600);
 
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
+    assert!(matches!(standing(&config), Some(Standing::Held(_))));
+    assert_eq!(looked(&service, at + 15 * 60 + 10).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::Lifted));
     assert!(policy.lock().is_ok_and(|policy| {
         policy.get("AuthenticationProviderId") == Some(&json!(OWN))
@@ -180,7 +184,8 @@ async fn a_record_of_locks_that_cannot_be_read_is_set_aside_and_never_taken_for_
     let at = now();
     let (server, _) = house(&config, at);
 
-    let ended = looked(&service(&config, &server, Limit::standard()), at).await;
+    let service = service(&config, &server, Limit::standard());
+    let ended = looked(&service, at).await;
 
     assert_eq!(ended, Ok(()));
     let prefix = format!("{}.{}-", File::Locks.name(), crate::holding::SET_ASIDE);
@@ -190,6 +195,8 @@ async fn a_record_of_locks_that_cannot_be_read_is_set_aside_and_never_taken_for_
         .flatten()
         .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix));
     assert!(kept);
+    assert!(matches!(standing(&config), Some(Standing::Taking(_))));
+    assert_eq!(looked(&service, at + 10).await, Ok(()));
     assert!(matches!(standing(&config), Some(Standing::Held(_))));
 }
 
@@ -369,6 +376,9 @@ async fn an_invitation_whose_window_closes_during_a_hold_is_taken_back() {
     assert_eq!(outcome(&config), Some(Outcome::SwitchedOff));
     assert!(off(&policy));
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
+    assert!(matches!(standing(&config), Some(Standing::Held(_))));
+    assert!(off(&policy));
+    assert_eq!(looked(&service, at + 15 * 60 + 10).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::LeftOff));
     assert!(off(&policy));
 }
@@ -387,6 +397,9 @@ async fn an_invitation_declined_during_a_hold_is_declined_and_stays_so() {
     assert!(body.contains("You declined the invitation"), "{body}");
     assert!(off(&policy));
     assert_eq!(looked(&service, at + 15 * 60).await, Ok(()));
+    assert!(matches!(standing(&config), Some(Standing::Held(_))));
+    assert!(off(&policy));
+    assert_eq!(looked(&service, at + 15 * 60 + 10).await, Ok(()));
     assert_eq!(standing(&config), Some(Standing::LeftOff));
     assert!(off(&policy));
 }

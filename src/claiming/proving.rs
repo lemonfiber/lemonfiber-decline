@@ -51,22 +51,22 @@ async fn looked(
     (server, said): (&impl Person, Result<(), Not>),
 ) -> Set {
     let until = Instant::now() + AT_MOST;
-    let (mut said_yes, mut lost) = (said.is_ok(), said == Err(Not::Answered));
+    let (mut said_yes, mut unanswered) = (said.is_ok(), said == Err(Not::Answered));
     let mut proofs = 0;
     for left in (0..LOOKS).rev() {
         tokio::time::sleep(APART).await;
-        let last = left == 0 || Instant::now() >= until;
+        let is_last = left == 0 || Instant::now() >= until;
         match server.sign_in(name, interim).await {
             Ok(Some(signed)) => {
                 proofs = 0;
                 said_yes = false;
-                if !last {
+                if !is_last {
                     let said = server.choose(&signed, interim, chosen).await;
                     said_yes = said.is_ok();
-                    lost = said == Err(Not::Answered) || (lost && !said_yes);
+                    unanswered = said == Err(Not::Answered) || (unanswered && !said_yes);
                 }
                 let _ = server.sign_out(signed).await;
-                if last && !lost && opens(name, chosen, server).await == Some(false) {
+                if is_last && !unanswered && opens(name, chosen, server).await == Some(false) {
                     return Set::Not(Chosen::Unchanged);
                 }
             }
@@ -79,7 +79,7 @@ async fn looked(
         if proofs == PROOFS {
             return Set::Took;
         }
-        if last {
+        if is_last {
             break;
         }
     }

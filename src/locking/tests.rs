@@ -95,20 +95,45 @@ impl House {
         self.pass_for(now, locks, &Whose::Everybody).await
     }
 
-    /// One pass that may take over the locks of `whose` alone, and the next one, which finds what
-    /// that wrote.
+    /// One pass that may take over the locks of `whose` alone, after which nothing it wrote counts
+    /// as done, and the next one, which finds what that wrote.
     async fn pass_for(&self, now: u64, locks: Locks, whose: &Whose) -> (Locks, Result<(), Short>) {
+        let written = self.writes();
         let (locks, ended) = self.once(now, locks, whose).await;
         if ended.is_err() {
             return (locks, ended);
         }
+        if self.writes() > written {
+            is_not_done_yet(now, &locks, "8c7a");
+        }
         self.once(now, locks, whose).await
+    }
+
+    /// How many writes are among what happened and was not asked for yet.
+    fn writes(&self) -> usize {
+        let happened = self.happened.lock().map(|one| one.clone());
+        let happened = happened.unwrap_or_default();
+        happened.iter().filter(|one| *one == "written").count()
     }
 
     async fn once(&self, now: u64, locks: Locks, whose: &Whose) -> (Locks, Result<(), Short>) {
         let closed = |_: &str, _: u64| Some(false);
         passed(now, locks, self, self, (whose, closed)).await
     }
+}
+
+/// The newest lock of `account`, which a pass at `now` wrote, is recorded as one something is left
+/// to do for: about to be held, or held past its time.
+fn is_not_done_yet(now: u64, locks: &Locks, account: &str) {
+    let newest = locks.kept.iter().rev().find(|one| one.account == account);
+    assert!(
+        newest.is_some_and(|lock| match lock.standing {
+            Standing::Taking(_) => true,
+            Standing::Held(_) => lock.until <= now,
+            _ => false,
+        }),
+        "{newest:?}"
+    );
 }
 
 /// Have a server answer what `which` stands for from `now` on, or not.

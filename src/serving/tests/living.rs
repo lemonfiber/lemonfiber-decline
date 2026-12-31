@@ -338,6 +338,13 @@ async fn an_account_switched_off_for_a_lost_device_stays_off_whatever_stood_on_i
         life.rounds(2 * HOUR + 10).await;
         assert!(!life.is_on(), "{case}");
         life.rounds(2 * HOUR + 20 * MINUTE).await;
+        if held {
+            let locks = Locks::read(&life.config.read(File::Locks)).unwrap_or_default();
+            let first = locks.kept.first().map(|lock| &lock.standing);
+            assert!(matches!(first, Some(Standing::Held(_))));
+            assert!(!life.is_on());
+        }
+        life.rounds(2 * HOUR + 21 * MINUTE).await;
         let locks = Locks::read(&life.config.read(File::Locks)).unwrap_or_default();
         let stands = locks.kept.iter().map(|lock| &lock.standing);
         let left = if held {
