@@ -2,12 +2,13 @@
 //!
 //! Reading where it stands needs what is on record and nothing else, so showing the page never
 //! uses the key. Declining reads the account and whether it was claimed, notes that it is being
-//! declined, writes its policy back disabled and records the refusal, in that order: the
-//! account cannot be signed in to from the moment the server accepts the policy, and a stop
-//! before the refusal is recorded is finished later.
+//! declined, writes its policy back disabled, reads that back and records the refusal, in that
+//! order. A stop before the refusal is recorded, and an account that is not seen to be off, are
+//! finished later.
 
 use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapses, Refusals, Table, TokenHash};
+use crate::formats::waiting::Waiting;
 
 use crate::locking::Not;
 use crate::media::{normalised, Account, By, Server};
@@ -19,6 +20,10 @@ pub(crate) enum Standing {
     Open(String),
     /// Declined just now.
     Declined,
+    /// Declined, and the account can still be signed in to.
+    StillOpen,
+    /// Declined, and whether the account can still be signed in to is not known.
+    NotCertain,
     /// Declined before.
     AlreadyDeclined,
     /// Unknown, or lapsed.
@@ -42,6 +47,8 @@ pub(crate) struct On<'a> {
     pub(crate) lapses: &'a Lapses,
     /// Who chose a password, or began to.
     pub(crate) claims: &'a Claims,
+    /// Which declines are not finished.
+    pub(crate) waiting: &'a Waiting,
 }
 
 /// Where the invitation the secret `token` opens stands at `now`, from what is on record.
@@ -62,6 +69,8 @@ fn open<'a>(token: &TokenHash, now: u64, on: &On<'a>) -> Result<&'a Invitation, 
         Err(Standing::Accepted)
     } else if on.refusals.of(token).is_some() {
         Err(Standing::AlreadyDeclined)
+    } else if on.waiting.is_declining(token) {
+        Err(Standing::NotCertain)
     } else if invitation.open_at(now) && on.lapses.of(token).is_none() {
         Ok(invitation)
     } else if claim.is_some() {
@@ -106,16 +115,6 @@ pub(crate) async fn declinable<'a>(
         Ok(true) => Err(Standing::Accepted),
         Err(_) => Err(Standing::Silent),
     }
-}
-
-/// Switch `account`, known as `id`, off where it is on, and whether it is off: read again
-/// where the server did not say.
-pub(crate) async fn switched_off(id: &str, account: Account, server: &impl Server) -> bool {
-    if account.disabled || server.disable(id, account.policy).await.is_ok() {
-        return true;
-    }
-    let now = server.account(id).await.ok().flatten();
-    now.is_some_and(|account| account.disabled)
 }
 
 #[cfg(test)]

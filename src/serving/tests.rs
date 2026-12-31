@@ -159,26 +159,6 @@ fn log(mut entries: Vec<Value>) -> Json<Value> {
     Json(json!({"TotalRecordCount": entries.len(), "Items": entries}))
 }
 
-/// A media server that holds the account `known`, unclaimed, and takes its policy.
-fn jellyfin(config: &Config) -> String {
-    let app = Router::new()
-        .route(
-            "/Users/{id}",
-            get(|| async {
-                Json(json!({"Id": "known", "Policy": {"IsAdministrator": false, "IsDisabled": false}}))
-            }),
-        )
-        .route(
-            "/System/ActivityLog/Entries",
-            get(|| async { log(Vec::new()) }),
-        )
-        .route(
-            "/Users/{id}/Policy",
-            post(|| async { StatusCode::NO_CONTENT }),
-        );
-    served(config, app)
-}
-
 #[tokio::test]
 async fn health_says_which_key_it_holds_or_that_it_holds_none() {
     let config = Config::new("health");
@@ -228,7 +208,7 @@ async fn with_no_table_written_nothing_is_open() {
 async fn a_refusal_disables_the_account_and_is_recorded_for_the_core() {
     let config = Config::new("refusal").with_invitation();
     config.write(File::Key, "the-key\n");
-    let server = jellyfin(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let (status, body, _) = asked(
         service(&config, &server, Limit::standard()),
@@ -475,7 +455,7 @@ async fn the_health_command_fails_where_nothing_answers() {
 async fn a_refusal_that_cannot_be_recorded_yet_still_says_what_was_done() {
     let config = Config::new("unrecorded").with_invitation();
     config.write(File::Key, "the-key\n");
-    let server = jellyfin(&config);
+    let server = jellyfin_remembering_writes(&config).0;
     let blocked = format!("{}.writing", File::Refusals.name());
     let _ = std::fs::create_dir(config.0.join(blocked));
 
@@ -568,25 +548,6 @@ async fn a_record_of_refusals_that_is_there_and_is_no_text_is_set_aside_and_a_fr
     assert_eq!(config.set_aside(), vec![NOT_TEXT.to_vec()]);
 }
 
-/// A media server that holds the account `known`, never signed in to, with no password,
-/// and removes it when asked.
-fn jellyfin_holding_an_offer(config: &Config) -> String {
-    let app = Router::new()
-        .route(
-            "/Users/{id}",
-            get(|| async {
-                Json(json!({"Id": "known", "HasPassword": false,
-                    "Policy": {"IsAdministrator": false, "IsDisabled": false}}))
-            })
-            .merge(delete(|| async { StatusCode::NO_CONTENT })),
-        )
-        .route(
-            "/System/ActivityLog/Entries",
-            get(|| async { log(Vec::new()) }),
-        );
-    served(config, app)
-}
-
 /// A configuration directory holding a key and one invitation whose window closed a
 /// minute ago.
 fn lapsed(name: &str) -> Config {
@@ -612,7 +573,7 @@ fn lapsed(name: &str) -> Config {
 #[tokio::test]
 async fn a_pass_takes_back_a_lapsed_invitation_and_records_it_for_the_core() {
     let config = lapsed("lapse-pass");
-    let server = jellyfin_holding_an_offer(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let written = passed(&service(&config, &server, Limit::standard()), now()).await;
 
@@ -638,17 +599,36 @@ async fn a_pass_with_nothing_due_reaches_nothing_and_writes_nothing() {
     assert!(config.read(File::Lapses).is_empty());
 }
 
-/// A media server holding the account `known` as [`jellyfin_holding_an_offer`] does, which
-/// remembers each write it is asked for.
-fn jellyfin_remembering_writes(config: &Config) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
-    let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let (removed, disabled) = (Arc::clone(&writes), Arc::clone(&writes));
+/// What a media server was asked to write, in order.
+type Writes = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// A media server holding the account `known`, never signed in to and with no password, which
+/// is off once it is switched off and gone once it is removed. It remembers what it was asked.
+fn jellyfin_remembering_writes(config: &Config) -> (String, Writes) {
+    answering_yes(config, true)
+}
+
+/// The same, which answers yes to every write and only `does` it where told.
+fn answering_yes(config: &Config, does: bool) -> (String, Writes) {
+    let writes = Writes::default();
+    let (removed, disabled, read) = (writes.clone(), writes.clone(), writes.clone());
     let app = Router::new()
         .route(
             "/Users/{id}",
-            get(|| async {
-                Json(json!({"Id": "known", "HasPassword": false,
-                    "Policy": {"IsAdministrator": false, "IsDisabled": false}}))
+            get(move || async move {
+                let asked = |what: &str| {
+                    does && read
+                        .lock()
+                        .is_ok_and(|writes| writes.iter().any(|one| one == what))
+                };
+                let status = if asked("remove") {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::OK
+                };
+                let policy = json!({"IsAdministrator": false, "IsDisabled": asked("disable")});
+                let account = json!({"Id": "known", "HasPassword": false, "Policy": policy});
+                (status, Json(account))
             })
             .merge(delete(move || async move {
                 if let Ok(mut writes) = removed.lock() {
@@ -671,6 +651,55 @@ fn jellyfin_remembering_writes(config: &Config) -> (String, Arc<std::sync::Mutex
             get(|| async { log(Vec::new()) }),
         );
     (served(config, app), writes)
+}
+
+/// The server says yes and keeps the account. Whoever declined is told so, neither record says
+/// that it was done, and the next look tries again.
+#[tokio::test]
+async fn an_account_the_server_keeps_on_is_never_said_to_be_closed() {
+    let config = Config::new("declined-kept").with_invitation();
+    config.write(File::Key, "the-key\n");
+    let (server, writes) = answering_yes(&config, false);
+    let kept = service(&config, &server, Limit::standard());
+
+    let (_, body, _) = asked(kept.clone(), "POST", "/invitation/token/decline").await;
+
+    assert!(body.contains("Your account is not closed yet"), "{body}");
+    assert!(config.read(File::Refusals).is_empty());
+    let (_, body, _) = asked(kept.clone(), "GET", "/invitation/token").await;
+    assert!(body.contains("It is not certain that your account is closed"));
+    let before = writes.lock().map(|one| one.len()).unwrap_or_default();
+    assert_eq!(super::looking::looked(&kept, now()).await, Ok(()));
+    assert!(writes.lock().is_ok_and(|writes| writes.len() > before));
+    assert!(config.read(File::Refusals).is_empty());
+
+    let (server, _) = answering_yes(&config, true);
+    let does = service(&config, &server, Limit::standard());
+    assert_eq!(super::looking::looked(&does, now()).await, Ok(()));
+
+    let refusals = Refusals::read(&config.read(File::Refusals));
+    assert!(refusals.is_ok_and(|refusals| refusals.of(&TokenHash::of("token")).is_some()));
+    let (_, body, _) = asked(does, "GET", "/invitation/token").await;
+    assert!(body.contains("This invitation was declined"));
+}
+
+/// The same as an invitation runs out: nothing says it was taken back until it was.
+#[tokio::test]
+async fn an_account_the_server_does_not_remove_is_never_said_to_be_gone() {
+    let config = lapsed("lapsed-kept");
+    let (server, writes) = answering_yes(&config, false);
+
+    assert!(passed(&service(&config, &server, Limit::standard()), now()).await);
+
+    assert!(config.read(File::Lapses).is_empty());
+    let asked = writes.lock().map(|one| one.clone()).unwrap_or_default();
+    assert_eq!(asked, ["remove", "remove"]);
+
+    let (server, _) = answering_yes(&config, true);
+    assert!(passed(&service(&config, &server, Limit::standard()), now()).await);
+    let lapses = Lapses::read(&config.read(File::Lapses)).unwrap_or_default();
+    let outcome = lapses.of(&TokenHash::of("token")).map(|one| one.outcome);
+    assert_eq!(outcome, Some(Outcome::Removed));
 }
 
 #[tokio::test]
@@ -811,7 +840,7 @@ async fn a_pass_adds_to_the_lapses_already_recorded() {
         outcome: Outcome::Removed,
     });
     config.write(File::Lapses, &earlier.written());
-    let server = jellyfin_holding_an_offer(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let written = passed(&service(&config, &server, Limit::standard()), now()).await;
 
@@ -830,7 +859,7 @@ async fn a_pass_adds_to_the_lapses_already_recorded() {
 async fn without_its_key_a_pass_takes_nothing_back() {
     let config = lapsed("lapse-keyless");
     let _ = std::fs::remove_file(config.0.join(File::Key.name()));
-    let server = jellyfin_holding_an_offer(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let written = passed(&service(&config, &server, Limit::standard()), now()).await;
 
@@ -852,7 +881,7 @@ async fn within_seconds(done: impl Fn() -> bool) -> bool {
 #[tokio::test]
 async fn the_service_takes_back_a_lapsed_invitation_as_soon_as_it_starts() {
     let config = lapsed("lapse-running");
-    let server = jellyfin_holding_an_offer(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let running = tokio::spawn(looking(service(&config, &server, Limit::standard())));
     let recorded = within_seconds(|| !config.read(File::Lapses).is_empty()).await;
@@ -865,7 +894,7 @@ async fn the_service_takes_back_a_lapsed_invitation_as_soon_as_it_starts() {
 async fn a_lapse_that_cannot_be_recorded_leaves_the_service_running() {
     let config = lapsed("lapse-unrecorded");
     let _ = std::fs::create_dir(config.0.join(format!("{}.writing", File::Lapses.name())));
-    let server = jellyfin_holding_an_offer(&config);
+    let server = jellyfin_remembering_writes(&config).0;
 
     let running = tokio::spawn(looking(service(&config, &server, Limit::standard())));
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

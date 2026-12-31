@@ -33,6 +33,11 @@ pub(super) async fn standing<'a>(
     }
     let over = !invitation.open_at(at)
         || records
+            .waiting()
+            .await
+            .unwrap_or_default()
+            .is_declining(token)
+        || records
             .refusals()
             .await
             .unwrap_or_default()

@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use super::recording::Records;
 use super::{fresh, media_server, now, Service};
-use crate::declining::{declinable, switched_off, On, Standing};
+use crate::closing::{switched_off, Closed};
+use crate::declining::{declinable, On, Standing};
 use crate::formats::decline::{File, Refusal};
 use crate::formats::waiting::Declining;
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Beneath, Locking as _, Short};
 use crate::media::{normalised, MediaServer};
-use crate::policy::{with, DISABLED};
 use crate::waiting::Noting as _;
 
 /// The invitation the secret `token` opens declined, in a task of its own: once begun it is
@@ -26,8 +26,8 @@ pub(super) async fn declined(service: Arc<Service>, token: String) -> Result<Sta
 /// The invitation `token` opens declined at `at` and recorded, where the caller holds the lock
 /// on what is recorded.
 ///
-/// It is noted before the account is switched off. Where the refusal cannot be recorded
-/// afterwards, the note stands and the next look records it.
+/// It is noted before the account is switched off. Where the account is not seen to be off
+/// afterwards, or the refusal cannot be recorded, the note stands and the next look goes on.
 async fn turned_down(
     service: &Service,
     token: &TokenHash,
@@ -44,6 +44,7 @@ async fn turned_down(
         refusals: &records.refusals().await.unwrap_or_default(),
         lapses: &records.lapses().await.unwrap_or_default(),
         claims: &claims,
+        waiting: &waiting,
     };
     let Some(server) = media_server(&service.settings).await else {
         return Ok(Standing::Refused);
@@ -67,9 +68,17 @@ async fn turned_down(
     if !records.note(&noted).await {
         return Ok(Standing::Silent);
     }
-    if !switched_off(&declining.account, account, &server).await {
-        let _ = records.note(&waiting).await;
-        return Ok(Standing::Silent);
+    let undone = match switched_off(&declining.account, account, &server).await {
+        Closed::Stands => None,
+        Closed::Open => Some(Standing::StillOpen),
+        Closed::NotKnown => Some(Standing::NotCertain),
+    };
+    if let Some(undone) = undone {
+        eprintln!(
+            "decline: an invitation was declined and its account was not seen to be off, so that \
+             is tried again"
+        );
+        return Ok(undone);
     }
     if refused(&records, &declining, at).await {
         let _ = records.note(&noted.declined(token)).await;
@@ -113,7 +122,7 @@ pub(super) async fn finished(
     Ok(())
 }
 
-/// Whether the account `id` is off on `server`, switched off where it was on. One the server
+/// Whether the account `id` is seen to be off on `server`, switched off where it was on. One the server
 /// holds no more is, and an administrator's is left as it is.
 async fn off(id: &str, server: &MediaServer) -> Result<bool, Short> {
     let account = match server.account_of(id).await {
@@ -126,11 +135,7 @@ async fn off(id: &str, server: &MediaServer) -> Result<bool, Short> {
     if account.id.as_deref().map(normalised) != Some(normalised(id)) {
         return Ok(false);
     }
-    let policy = with(account.policy, [(DISABLED, true.into())]);
-    match server.rewrite(id, policy).await {
-        Ok(()) => Ok(true),
-        Err(not) => Short::of(not).map_or(Ok(false), Err),
-    }
+    Ok(switched_off(id, account, server).await == Closed::Stands)
 }
 
 /// The refusal `declining` came to recorded, and whether it was. Where the record held cannot

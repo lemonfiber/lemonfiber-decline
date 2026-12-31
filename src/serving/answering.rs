@@ -74,6 +74,7 @@ async fn asked(
         refusals: &records.refusals().await.unwrap_or_default(),
         lapses: &records.lapses().await.unwrap_or_default(),
         claims: &claims,
+        waiting: &records.waiting().await.unwrap_or_default(),
     };
     match standing(&hash, now(), &on) {
         Standing::Open(name) => Ok((name, table.least)),

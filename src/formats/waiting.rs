@@ -70,6 +70,18 @@ pub(crate) struct Declining {
     pub(crate) at: u64,
 }
 
+/// An account this service set out to switch off or remove as its invitation's window closed,
+/// noted before it did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Closing {
+    /// The hash of the invitation's secret.
+    pub(crate) token: TokenHash,
+    /// Whether it was to be removed, and not switched off.
+    pub(crate) removed: bool,
+    /// When, in seconds since the Unix epoch.
+    pub(crate) at: u64,
+}
+
 /// One one-time code somebody signed in with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Used {
@@ -147,6 +159,10 @@ pub(crate) struct Waiting {
     /// Every account whose person chose a password a moment ago and is not in yet.
     #[serde(default)]
     pub(crate) settling: Vec<Settling>,
+    /// Every account that was to be switched off or removed as its invitation's window closed,
+    /// whether or not that was seen to stand.
+    #[serde(default)]
+    pub(crate) closing: Vec<Closing>,
 }
 
 impl Default for Waiting {
@@ -159,6 +175,7 @@ impl Default for Waiting {
             before: Vec::new(),
             owed: Vec::new(),
             settling: Vec::new(),
+            closing: Vec::new(),
         }
     }
 }
@@ -327,7 +344,25 @@ impl Waiting {
         self
     }
 
-    /// These, without each code used, and each account read, long before `now` whose account
+    /// Whether the invitation `token` opens is being declined and that is not finished.
+    pub(crate) fn is_declining(&self, token: &TokenHash) -> bool {
+        self.declining.iter().any(|one| &one.token == token)
+    }
+
+    /// What this service set out to do with the account of the invitation `token` opens.
+    pub(crate) fn closes(&self, token: &TokenHash) -> Option<&Closing> {
+        self.closing.iter().find(|one| &one.token == token)
+    }
+
+    /// These, with `closing` in place of what was noted of its invitation.
+    #[must_use]
+    pub(crate) fn closing(mut self, closing: Closing) -> Self {
+        self.closing.retain(|one| one.token != closing.token);
+        self.closing.push(closing);
+        self
+    }
+
+    /// These, without each code used, each account closed, and each account read, long before `now` whose account
     /// waits no more.
     #[must_use]
     pub(crate) fn pruned(mut self, now: u64) -> Self {
@@ -337,6 +372,7 @@ impl Waiting {
         };
         self.used.retain(|one| needed(one.at, &one.token));
         self.before.retain(|one| needed(one.at, &one.token));
+        self.closing.retain(|one| needed(one.at, &one.token));
         self
     }
 

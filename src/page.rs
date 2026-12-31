@@ -122,6 +122,18 @@ fn stands(standing: &Standing) -> (&'static str, String) {
             "You declined the invitation",
             "The account made for you can no longer be signed in to.",
         ),
+        Standing::StillOpen => (
+            "Your account is not closed yet",
+            "You declined the invitation, but the account made for you can still be signed in to. \
+             The house keeps trying to close it. Open your invitation again in a few minutes. If \
+             it doesn't say then that it was declined, tell whoever sent it.",
+        ),
+        Standing::NotCertain => (
+            "It is not certain that your account is closed",
+            "You declined the invitation. Whether the account made for you can still be signed in \
+             to is not known, and the house keeps trying to close it. Open your invitation again \
+             in a few minutes. If it doesn't say then that it was declined, tell whoever sent it.",
+        ),
         Standing::AlreadyDeclined => (
             "This invitation was declined",
             "If you changed your mind, ask whoever sent it for a new one.",

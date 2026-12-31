@@ -26,6 +26,8 @@ fn pages() -> Vec<String> {
     pages.extend(
         [
             Standing::Declined,
+            Standing::StillOpen,
+            Standing::NotCertain,
             Standing::AlreadyDeclined,
             Standing::NoLongerOpen,
             Standing::Accepted,
@@ -172,6 +174,16 @@ fn an_invitation_that_is_not_open_says_the_approved_words_and_offers_nothing() {
             Standing::Declined,
             "You declined the invitation",
             "The account made for you can no longer be signed in to.",
+        ),
+        (
+            Standing::StillOpen,
+            "Your account is not closed yet",
+            "can still be signed in to. The house keeps trying to close it.",
+        ),
+        (
+            Standing::NotCertain,
+            "It is not certain that your account is closed",
+            "is not known, and the house keeps trying to close it.",
         ),
         (
             Standing::AlreadyDeclined,

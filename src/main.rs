@@ -9,6 +9,7 @@
 //! `invite.decline` to the core on a port of its own.
 
 mod claiming;
+mod closing;
 mod declining;
 mod formats;
 mod holding;

@@ -18,15 +18,21 @@
 //! account. An account the server answers for under another id
 //! is neither touched nor recorded, and a read that does not answer is tried again on the
 //! next pass.
+//!
+//! **Nothing is recorded as done that was not seen to stand.** An account that was switched off or
+//! removed is read back. Where it is still there and on, or cannot be read, that is tried once
+//! more with every guard read again, and otherwise at the next pass.
 
 use std::future::Future;
 
+use crate::closing::{read_back, Closed, TRIES};
 use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapse, Lapses, Left, Outcome, Refusals, Table};
 
-use crate::formats::waiting::Waiting;
+use crate::formats::waiting::{Closing, Waiting};
 use crate::locking::Not;
 use crate::media::{normalised, Account, By, Server};
+use crate::waiting::Noting;
 
 /// How long past its window an account somebody was in is left as it is while the server does
 /// not answer whether it was claimed, in seconds.
@@ -95,14 +101,15 @@ fn ended(invitation: &Invitation, now: u64, outcome: Outcome) -> Lapse {
 /// `taking` allows, and the lapses as they then stand.
 ///
 /// `reread` reads the table again; it is asked once per invitation, just before the
-/// call that acts on it. An invitation a read did not answer for is not recorded, so
-/// the next pass tries it again.
+/// call that acts on it. An invitation a read did not answer for is not recorded, and neither
+/// is one whose account is not seen to be off or gone after a second try, so the next pass tries
+/// it again. What is set out to do is noted before.
 pub(crate) async fn swept<Reread, Read>(
     now: u64,
     table: &Table,
     taken: Taken<'_>,
     mut lapses: Lapses,
-    server: &impl Server,
+    (server, noting): (&impl Server, &impl Noting),
     reread: Reread,
     taking: Taking,
 ) -> Lapses
@@ -111,80 +118,141 @@ where
     Read: Future<Output = Option<Table>>,
 {
     lapses = taken.left(now, table, lapses);
+    let mut waiting = taken.waiting.clone();
     for invitation in &table.invitations {
         if invitation.open_at(now)
             || taken.refusals.of(&invitation.token).is_some()
+            || waiting.is_declining(&invitation.token)
             || lapses.of(&invitation.token).is_some()
         {
             continue;
         }
-        if let Some(outcome) = taken_back(now, invitation, server, &reread, taking).await {
-            lapses = lapses.with(ended(invitation, now, outcome));
+        let known = waiting.closes(&invitation.token).is_some();
+        let mut came = Came::Later;
+        for _ in 0..TRIES {
+            came = taken_back(
+                now,
+                invitation,
+                server,
+                (&mut waiting, noting),
+                &reread,
+                taking,
+            )
+            .await;
+            if !matches!(came, Came::Undone(_)) {
+                break;
+            }
+        }
+        match came {
+            Came::Done(outcome) => lapses = lapses.with(ended(invitation, now, outcome)),
+            Came::Undone(closed) if !known => eprintln!("decline: {}", undone(closed)),
+            Came::Undone(_) | Came::Later => {}
         }
     }
     lapses
 }
 
-/// Take back the one invitation whose window has closed, and what came of it, or
-/// nothing where a read or a write did not answer.
+/// What one try at taking an invitation back came to.
+enum Came {
+    /// This, which stands.
+    Done(Outcome),
+    /// Its account was written or removed, and reading it back showed this.
+    Undone(Closed),
+    /// Nothing was done, since a read or the record did not let it.
+    Later,
+}
+
+/// What is said of an account that is not seen to be off or gone.
+const fn undone(closed: Closed) -> &'static str {
+    match closed {
+        Closed::Open => {
+            "an invitation ran out and its account can still be signed in to, though the media \
+             server said it was closed; that is tried again at every look"
+        }
+        Closed::Stands | Closed::NotKnown => {
+            "an invitation ran out and whether its account can still be signed in to is not \
+             known; that is tried again at every look"
+        }
+    }
+}
+
+/// Take back the one invitation whose window has closed, and what came of it.
 async fn taken_back<Reread, Read>(
     now: u64,
     invitation: &Invitation,
     server: &impl Server,
+    (waiting, noting): (&mut Waiting, &impl Noting),
     reread: &Reread,
     taking: Taking,
-) -> Option<Outcome>
+) -> Came
 where
     Reread: Fn() -> Read,
     Read: Future<Output = Option<Table>>,
 {
+    let earlier = waiting.closes(&invitation.token).map(|one| one.removed);
     let account = match server.account(&invitation.account).await {
         Ok(Some(account)) => account,
-        Ok(None) => return Some(Outcome::Left(Left::Gone)),
-        Err(_) => return None,
+        Ok(None) if earlier == Some(true) => return Came::Done(Outcome::Removed),
+        Ok(None) => return Came::Done(Outcome::Left(Left::Gone)),
+        Err(_) => return Came::Later,
     };
     if account.administrator {
-        return Some(Outcome::Left(Left::Administrator));
+        return Came::Done(Outcome::Left(Left::Administrator));
     }
     if account.id.as_deref().map(normalised) != Some(normalised(&invitation.account)) {
-        return None;
+        return Came::Later;
     }
-    let fresh = reread().await?;
+    let Some(fresh) = reread().await else {
+        return Came::Later;
+    };
     if !still_named(&fresh, invitation) {
-        return Some(Outcome::Left(Left::Reoffered));
+        return Came::Done(Outcome::Left(Left::Reoffered));
     }
     if account.signed_in_by == By::Another {
-        return Some(Outcome::Left(Left::Claimed));
+        return Came::Done(Outcome::Left(Left::Claimed));
     }
     let unclaimed = match server
         .claimed_since(&invitation.account, invitation.issued)
         .await
     {
-        Ok(true) => return Some(Outcome::Left(Left::Claimed)),
+        Ok(true) => return Came::Done(Outcome::Left(Left::Claimed)),
         Ok(false) => true,
         Err(Not::Answered | Not::Keyed)
             if account.seen && !account.disabled && now < waits_until(invitation) =>
         {
-            return None;
+            return Came::Later;
         }
         Err(_) => false,
     };
     if account.disabled {
-        return Some(Outcome::Left(Left::Disabled));
+        return Came::Done(match earlier {
+            Some(false) => Outcome::SwitchedOff,
+            Some(true) | None => Outcome::Left(Left::Disabled),
+        });
     }
     let kept = invitation.keep || keeps(&fresh, invitation);
-    if unclaimed && taking == Taking::Whole && !kept && removable(&account) {
-        server
-            .remove(&invitation.account)
-            .await
-            .ok()
-            .map(|()| Outcome::Removed)
+    let removed = unclaimed && taking == Taking::Whole && !kept && removable(&account);
+    if earlier != Some(removed) {
+        let after = waiting.clone().closing(Closing {
+            token: invitation.token.clone(),
+            removed,
+            at: now,
+        });
+        if !noting.note(&after).await {
+            return Came::Later;
+        }
+        *waiting = after;
+    }
+    let id = &invitation.account;
+    let _ = if removed {
+        server.remove(id).await
     } else {
-        server
-            .disable(&invitation.account, account.policy)
-            .await
-            .ok()
-            .map(|()| Outcome::SwitchedOff)
+        server.disable(id, account.policy).await
+    };
+    match read_back(id, removed, server).await {
+        Closed::Stands if removed => Came::Done(Outcome::Removed),
+        Closed::Stands => Came::Done(Outcome::SwitchedOff),
+        closed => Came::Undone(closed),
     }
 }
 

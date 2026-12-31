@@ -5,8 +5,10 @@ use crate::formats::decline::{
 };
 use serde_json::{json, Value};
 
-use super::{declinable, standing, switched_off, On, Standing};
+use super::{declinable, standing, On, Standing};
+use crate::closing::{switched_off, Closed};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
+use crate::formats::waiting::{Declining, Waiting};
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
 
@@ -49,7 +51,13 @@ impl Fake {
 
 impl Server for Fake {
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+        let off = self.disabling.is_ok() && !self.disabled().is_empty();
+        self.account.clone().map(|account| {
+            account.map(|account| Account {
+                disabled: account.disabled || off,
+                ..account
+            })
+        })
     }
 
     async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
@@ -94,6 +102,7 @@ fn stands(token: &str, now: u64, refusals: &Refusals) -> Standing {
         refusals,
         lapses: &Lapses::default(),
         claims: &Claims::default(),
+        waiting: &Waiting::default(),
     };
     standing(&TokenHash::of(token), now, &on)
 }
@@ -110,14 +119,17 @@ async fn declines(
         refusals,
         lapses: &Lapses::default(),
         claims: &Claims::default(),
+        waiting: &Waiting::default(),
     };
     let token = TokenHash::of(token);
     match declinable(&token, now, &on, server).await {
         Err(standing) => (standing, refusals.clone()),
         Ok((invitation, account)) => {
             let id = invitation.account.clone();
-            if !switched_off(&id, account, server).await {
-                return (Standing::Silent, refusals.clone());
+            match switched_off(&id, account, server).await {
+                Closed::Stands => {}
+                Closed::Open => return (Standing::StillOpen, refusals.clone()),
+                Closed::NotKnown => return (Standing::NotCertain, refusals.clone()),
             }
             let refusal = Refusal {
                 token,
@@ -145,6 +157,7 @@ fn an_invitation_that_was_taken_back_is_not_open_again() {
         refusals: &Refusals::default(),
         lapses: &lapses,
         claims: &Claims::default(),
+        waiting: &Waiting::default(),
     };
 
     let stands = standing(&TokenHash::of("token"), 1_500, &on);
@@ -186,6 +199,7 @@ async fn a_claim_that_may_have_taken_is_not_declined_where_the_server_cannot_tel
             refusals: &Refusals::default(),
             lapses: &Lapses::default(),
             claims: &claims,
+            waiting: &Waiting::default(),
         };
 
         let came = declinable(&TokenHash::of("token"), 1_500, &on, &server).await;
@@ -219,6 +233,7 @@ fn an_invitation_somebody_chose_a_password_with_is_used() {
             refusals: &Refusals::default(),
             lapses: &Lapses::default(),
             claims: &claims,
+            waiting: &Waiting::default(),
         };
 
         assert_eq!(standing(&TokenHash::of("token"), now, &on), stands);
@@ -354,16 +369,48 @@ async fn a_silent_server_declines_nothing_at_any_step() {
             claimed: Err(Not::Given),
             ..Fake::holding(false, false)
         },
-        Fake {
-            disabling: Err(Silent),
-            ..Fake::holding(false, false)
-        },
     ] {
         let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
         assert_eq!(said, Standing::Silent);
         assert!(refusals.refusals.is_empty());
     }
+}
+
+/// The server refuses the write, and the account is on when it is read back.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_stays_on_is_not_said_to_be_declined() {
+    let server = Fake {
+        disabling: Err(Silent),
+        ..Fake::holding(false, false)
+    };
+
+    let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
+
+    assert_eq!(said, Standing::StillOpen);
+    assert!(refusals.refusals.is_empty());
+}
+
+/// Whoever opens an invitation whose decline is not finished is neither asked for a password nor
+/// told that it is done.
+#[test]
+fn an_invitation_that_is_being_declined_is_not_open() {
+    let waiting = Waiting::default().declining(Declining {
+        token: TokenHash::of("token"),
+        account: "8c7a".to_owned(),
+        at: 1_400,
+    });
+    let on = On {
+        table: &table(),
+        refusals: &Refusals::default(),
+        lapses: &Lapses::default(),
+        claims: &Claims::default(),
+        waiting: &waiting,
+    };
+
+    let stands = standing(&TokenHash::of("token"), 1_500, &on);
+
+    assert_eq!(stands, Standing::NotCertain);
 }
 
 #[tokio::test]

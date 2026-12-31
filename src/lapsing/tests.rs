@@ -7,16 +7,20 @@ use serde_json::{json, Value};
 
 use super::{swept, Taken, Taking};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
-use crate::formats::waiting::{Ended, Own, Wait, Waiting};
+use crate::formats::waiting::{Declining, Ended, Own, Wait, Waiting};
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
+use crate::waiting::Noting;
 
 /// A media server answering as told, and remembering every write it was asked for.
 struct Fake {
     account: Result<Option<Account>, Silent>,
     claimed: Result<bool, Not>,
     writing: Result<(), Silent>,
+    /// Whether it does what it is asked, and not only says so.
+    does: bool,
     written: Mutex<Vec<String>>,
+    noted: Mutex<Vec<Waiting>>,
 }
 
 impl Fake {
@@ -35,7 +39,9 @@ impl Fake {
             })),
             claimed: Ok(false),
             writing: Ok(()),
+            does: true,
             written: Mutex::new(Vec::new()),
+            noted: Mutex::new(Vec::new()),
         }
     }
 
@@ -62,7 +68,18 @@ impl Server for Fake {
     }
 
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+        let did = |what: &str| {
+            self.does && self.writing.is_ok() && self.written().iter().any(|one| one == what)
+        };
+        if did("remove 8c7a") {
+            return Ok(None);
+        }
+        self.account.clone().map(|account| {
+            account.map(|account| Account {
+                disabled: account.disabled || did("disable 8c7a"),
+                ..account
+            })
+        })
     }
 
     async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
@@ -81,6 +98,15 @@ impl Server for Fake {
             written.push(format!("remove {id}"));
         }
         self.writing.clone()
+    }
+}
+
+impl Noting for Fake {
+    async fn note(&self, waiting: &Waiting) -> bool {
+        self.noted
+            .lock()
+            .map(|mut noted| noted.push(waiting.clone()))
+            .is_ok()
     }
 }
 
@@ -123,7 +149,7 @@ async fn pass(
         table,
         taken_up(refusals, &Claims::default(), &Waiting::default()),
         lapses,
-        server,
+        (server, server),
         || {
             let fresh = fresh.clone();
             async move { fresh }
@@ -369,7 +395,7 @@ async fn a_pass_switching_off_removes_nothing() {
             &Waiting::default(),
         ),
         Lapses::default(),
-        &server,
+        (&server, &server),
         || {
             let fresh = Some(table.clone());
             async move { fresh }
@@ -514,7 +540,7 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
             &table(),
             taken_up(&Refusals::default(), &claims, &waiting),
             Lapses::default(),
-            &server,
+            (&server, &server),
             || async { Some(table()) },
             Taking::Whole,
         )
@@ -526,4 +552,57 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
         );
         assert!(server.written().is_empty());
     }
+}
+
+/// What one pass over the one invitation records on `server`, going on from what `waiting` holds.
+async fn passes(server: &Fake, waiting: &Waiting) -> Option<Outcome> {
+    let lapses = swept(
+        2_000,
+        &table(),
+        taken_up(&Refusals::default(), &Claims::default(), waiting),
+        Lapses::default(),
+        (server, server),
+        || async { Some(table()) },
+        Taking::Whole,
+    )
+    .await;
+    lapses.of(&TokenHash::of("token")).map(|one| one.outcome)
+}
+
+/// The server says yes and keeps the account: it is tried once more, nothing is recorded, and
+/// what was set out to do is noted. A later pass that finds it done says who did it.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_does_not_stay_closed_is_recorded_only_once_it_does() {
+    for (seen, what, outcome) in [
+        (false, "remove 8c7a", Outcome::Removed),
+        (true, "disable 8c7a", Outcome::SwitchedOff),
+    ] {
+        let mut server = Fake::with(|account| account.seen = seen);
+        server.does = false;
+
+        assert_eq!(passes(&server, &Waiting::default()).await, None);
+        assert_eq!(server.written(), [what, what]);
+        let noted = server.noted.lock().map(|one| one.clone());
+        let noted = noted.unwrap_or_default();
+        assert_eq!(noted.len(), 1);
+
+        server.does = true;
+        let waiting = noted.last().cloned().unwrap_or_default();
+        assert_eq!(passes(&server, &waiting).await, Some(outcome));
+        assert_eq!(server.written().len(), 2);
+    }
+}
+
+/// An invitation that is being declined is not taken back beside it.
+#[tokio::test]
+async fn an_invitation_that_is_being_declined_is_left_to_that() {
+    let server = Fake::untouched();
+    let waiting = Waiting::default().declining(Declining {
+        token: TokenHash::of("token"),
+        account: "8c7a".to_owned(),
+        at: 1_500,
+    });
+
+    assert_eq!(passes(&server, &waiting).await, None);
+    assert!(server.written().is_empty());
 }

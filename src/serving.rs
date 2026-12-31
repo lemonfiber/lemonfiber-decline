@@ -198,7 +198,7 @@ async fn took_back(service: &Service, at: u64) -> bool {
         &table,
         taken,
         lapses.clone(),
-        &server,
+        (&server, &records),
         || async { records.table().await.ok() },
         taking,
     )

@@ -62,7 +62,10 @@ somebody else's.
 - It lets an account in again fifteen minutes after Jellyfin locked it for wrong
   passwords, where lemonfiber lets it take over that account's locks.
 
-It takes nothing back while the media server does not answer.
+It takes nothing back while the media server does not answer. That an account is
+off or gone is said only once it was read back. Until then the page says that the
+account can still be signed in to, or that this is not known, and every look tries
+again.
 
 It never switches off or removes an administrator's account.
 
