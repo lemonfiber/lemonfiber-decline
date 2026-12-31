@@ -97,3 +97,15 @@ jobs:
           docker logs decline-check
           echo "::error::the image did not answer its own health check"
           exit 1
+
+  no-address-in-the-log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build -t decline:check .
+      - name: No invitation's address stands in what the service writes
+        run: bash tests/no-address-in-the-log.sh decline:check
