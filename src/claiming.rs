@@ -133,6 +133,7 @@ pub(crate) async fn chosen(
         at: claims.of(&invitation.token).map_or(now, |one| one.at),
         by,
         finished: false,
+        not_alone: server.leaves_sessions(),
     };
     let begun = claims.clone().with(claim.clone());
     if !recording.record(&begun).await {
@@ -144,16 +145,26 @@ pub(crate) async fn chosen(
     let entered = !matches!(came, Set::NotTried | Set::Not(Chosen::NotOpen));
     let (came, claims) = match came {
         Set::Took => {
-            let finished = begun.with(Claim {
+            let whole = Claim {
                 finished: true,
                 at: now,
                 ..claim
-            });
+            };
+            let mut finished = begun.with(whole.clone());
             if !recording.record(&finished).await {
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
             }
             let came = match ending::ended(invitation, (server, recording)).await {
-                Ended::Every => Chosen::Claimed,
+                Ended::Every => {
+                    if whole.not_alone {
+                        finished = finished.with(Claim {
+                            not_alone: false,
+                            ..whole
+                        });
+                        let _ = recording.record(&finished).await;
+                    }
+                    Chosen::Claimed
+                }
                 Ended::NotCertain => {
                     eprintln!(
                         "decline: a password was chosen, and a device signed in with the one \

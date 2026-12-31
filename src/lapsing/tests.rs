@@ -523,6 +523,7 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
             at: 1_500,
             by: ChosenAt::Page,
             finished,
+            not_alone: false,
         })
     };
     let used = Waiting::default().with(Wait {

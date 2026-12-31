@@ -34,6 +34,10 @@ pub(crate) struct Claim {
     pub(crate) by: ChosenAt,
     /// Whether it is finished: of one that is not, whether the password took is not known.
     pub(crate) finished: bool,
+    /// Whether a device signed in with the password from before may still be. Said of a claim from
+    /// the start where the media server leaves those sessions, until it is seen that they ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) not_alone: bool,
 }
 
 /// Every claim, oldest first.

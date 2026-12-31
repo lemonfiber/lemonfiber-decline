@@ -9,6 +9,7 @@ fn claim(token: &str, finished: bool) -> Claim {
         at: 1_500,
         by: ChosenAt::Contract,
         finished,
+        not_alone: false,
     }
 }
 

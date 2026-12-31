@@ -192,6 +192,7 @@ async fn a_claim_that_may_have_taken_is_not_declined_where_the_server_cannot_tel
         at: 1_400,
         by: ChosenAt::Page,
         finished: false,
+        not_alone: false,
     });
     for (claims, declinable_now) in [(Claims::default(), true), (begun, false)] {
         let on = On {
@@ -227,6 +228,7 @@ fn an_invitation_somebody_chose_a_password_with_is_used() {
             at: 1_400,
             by: ChosenAt::Contract,
             finished,
+            not_alone: false,
         });
         let on = On {
             table: &table(),

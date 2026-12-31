@@ -116,6 +116,7 @@ impl Life {
             at: self.invited + after,
             by: ChosenAt::Page,
             finished: true,
+            not_alone: false,
         });
         self.config.write(File::Claims, &claims.written());
     }

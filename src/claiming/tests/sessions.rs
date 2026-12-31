@@ -41,6 +41,7 @@ const NOTED: &str = "noted 8c7a ana";
 const OFF: &str = "switched 8c7a off";
 const ON: &str = "switched 8c7a on";
 const OVER: &str = "noted 8c7a on";
+const WHOLE: &str = "recorded finished";
 
 #[tokio::test(start_paused = true)]
 async fn a_server_that_ends_every_session_is_asked_nothing() {
@@ -56,7 +57,7 @@ async fn an_account_goes_off_and_on_once_to_end_every_session_from_before() {
     let (came, happened) = after(&house).await;
 
     assert_eq!(came, Chosen::Claimed);
-    assert_eq!(happened, [NOTED, OFF, ON, OVER]);
+    assert_eq!(happened, [NOTED, OFF, ON, OVER, WHOLE]);
     assert_eq!(left(&house), (Some(0), Some(false)));
 }
 
@@ -110,6 +111,29 @@ async fn a_switch_that_got_no_answer_stays_on_the_record() {
     assert_eq!(happened, [NOTED, OFF]);
 }
 
+/// The operator is to hear that somebody may still be in for as long as that is not known to be
+/// over, so it is on record from the start and goes once every session ended.
+#[tokio::test(start_paused = true)]
+async fn that_somebody_may_still_be_in_is_on_record_until_every_session_ended() {
+    let told = |claims: &Claims| claims.made.last().map(|one| (one.finished, one.not_alone));
+    for (switches, came, not_alone) in [
+        (&[][..], Chosen::Claimed, false),
+        (&[Switch::Refused][..], Chosen::ClaimedNotAlone, true),
+        (&[Switch::Lost][..], Chosen::ClaimedNotAlone, true),
+    ] {
+        let house = leaving(switches);
+
+        let (said, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+        assert_eq!((said, told(&claims)), (came, Some((true, not_alone))));
+    }
+
+    let (_, claims) = House::invited()
+        .choose_one(&CHOSEN, Claims::default())
+        .await;
+    assert_eq!(told(&claims), Some((true, false)));
+}
+
 /// The answer is lost and the account is off: it was this service that did it, a moment before.
 #[tokio::test(start_paused = true)]
 async fn an_account_that_reads_as_off_is_switched_on_until_it_reads_as_on() {
@@ -124,7 +148,7 @@ async fn an_account_that_reads_as_off_is_switched_on_until_it_reads_as_on() {
 
         assert_eq!(came, Chosen::Claimed, "{happened:?}");
         assert_eq!(happened.iter().filter(|one| *one == ON).count(), ons);
-        assert_eq!(happened.last().map(String::as_str), Some(OVER));
+        assert!(happened.ends_with(&[OVER.to_owned(), WHOLE.to_owned()]));
         assert_eq!(left(&house), (Some(0), Some(false)));
     }
 }

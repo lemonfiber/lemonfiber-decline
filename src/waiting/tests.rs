@@ -236,6 +236,7 @@ impl Books {
             at: NOW,
             by: ChosenAt::Page,
             finished: true,
+            not_alone: false,
         });
         self
     }
