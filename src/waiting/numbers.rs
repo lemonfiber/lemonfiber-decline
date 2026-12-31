@@ -24,10 +24,11 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
                 wait.allowed = number;
                 self.noted(self.waiting.clone().with(wait.clone())).await?;
             }
-            if let Some(policy) = self.dialect.widened(&account.policy) {
-                if !self.write(&wait.account, &account.policy, policy).await? {
-                    return Ok(false);
-                }
+        }
+        let widened = number.and_then(|_| self.dialect.widened(&account.policy));
+        if let Some(policy) = widened {
+            if !self.write(&wait.account, &account.policy, policy).await? {
+                return Ok(false);
             }
         }
         wait.opened = true;

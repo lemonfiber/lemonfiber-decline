@@ -216,3 +216,82 @@ async fn a_password_somebody_typed_another_after_is_not_tried_again() {
 
     assert!(ana.asked().is_empty());
 }
+
+/// A claim nobody could be certain of, whose password took: its person is in by the time the
+/// server answers again.
+async fn in_after_all(name: &str) -> Option<Invited> {
+    for silent_after in 0..20 {
+        let ana = Invited::new(&format!("{name}-{silent_after}"));
+        with(&ana.house, |house| {
+            house.silent_after = silent_after;
+            house.logs = true;
+        });
+        let said = ana.chooses(&MINE).await;
+        with(&ana.house, |house| house.silent_after = usize::MAX);
+        if said.contains(UNSURE) && ana.password() == *MINE {
+            let _ = looked(&ana.service, now()).await;
+            with(&ana.house, |house| house.signed_in = Some(now() + 30));
+            return Some(ana);
+        }
+    }
+    None
+}
+
+/// The server refuses to let that one account be read, and the record cannot be written: neither
+/// loses the claim.
+#[tokio::test]
+async fn a_claim_that_cannot_be_read_or_recorded_just_then_is_finished_by_a_later_look() {
+    let ana = in_after_all("later").await;
+    assert!(ana.is_some());
+    let Some(ana) = ana else {
+        return;
+    };
+    with(&ana.house, |house| house.odd = Odd::Refuses);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(finished(&ana), Some(false));
+
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    let place = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Claims.name()));
+    let _ = std::fs::create_dir(&place);
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+    assert_eq!(finished(&ana), Some(false));
+
+    let _ = std::fs::remove_dir(&place);
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(finished(&ana), Some(true));
+}
+
+/// The record of claims cannot be read while one waits to be written there: nothing is written
+/// over it, and no account is taken for one nobody finished.
+#[tokio::test]
+async fn a_claim_waits_for_a_record_that_can_be_read() {
+    let ana = Invited::new("record-unread");
+    let place = ana
+        .config
+        .0
+        .join(format!("{}.writing", File::Claims.name()));
+    with(&ana.house, |house| house.in_the_way = Some(place.clone()));
+    assert!(ana.chooses(&MINE).await.contains(SET));
+    let _ = std::fs::remove_dir(&place);
+    ana.config.write(File::Claims, "not a record");
+
+    assert_eq!(looked(&ana.service, now()).await, Err(Short::Unkept));
+
+    assert_eq!(ana.config.read(File::Claims), "not a record");
+}
+
+/// The server stays silent for all of the tries, and the invitation stays open.
+#[tokio::test]
+async fn a_password_is_not_tried_again_for_ever() {
+    let ana = Invited::new("silent-for-good");
+    with(&ana.house, |house| house.odd = Odd::SetsAnother);
+    assert!(ana.chooses(&MINE).await.contains(UNSURE));
+    with(&ana.house, |house| house.silent_after = 0);
+
+    try_again(&ana, &MINE, 1).await;
+
+    assert_eq!(finished(&ana), Some(false));
+}

@@ -431,7 +431,7 @@ def pressing(prefix, callers, most, stubborn):
         status, answer = server.call("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": chosen}, device="other")
         opened = isinstance(answer, dict) and bool(answer.get("AccessToken"))
         took = 0 if opened else until(lambda: opens(name, chosen), 60)
-        found.append({"said": said, "status": status, "opens after": took, "code": opens(name, code), "sessions": sum(alive(token) for token in sessions)})
+        found.append({"said": said, "status": status, "opens after": took, "code": opens(name, code), "sessions": sum(alive(token) for token in sessions), "gone after": until(lambda: not any(alive(token) for token in sessions), 60)})
     seen(f"{prefix}: sign-ins with the code, and what came of each choice", (calls, found))
     return found
 
@@ -441,8 +441,8 @@ def pressed():
     for prefix, callers, most, stubborn in (("press", 3, 20, False), ("harass", 6, 8, True)):
         found = pressing(prefix, callers, most, stubborn)
         held(f"{prefix}: the code opens none any more", not any(one["code"] for one in found))
-        held(f"{prefix}: no session of the code goes on", not any(one["sessions"] for one in found))
         late = 25 if stubborn and NATIVE == "emby" else 0
+        held(f"{prefix}: no session of the code goes on" + (", or it ends at the next try" if late else ""), all(one["sessions"] == 0 or (late and one["said"] != "Your password is set" and one["gone after"] is not None) for one in found), [(one["sessions"], one["gone after"]) for one in found])
         held(f"{prefix}: what the page says of each is so", all(one["said"] == "Your password is set" or (late and one["said"] == "It is not certain that your password is set") for one in found), [one["said"] for one in found])
         held(f"{prefix}: the chosen password opens every one", all(one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
 

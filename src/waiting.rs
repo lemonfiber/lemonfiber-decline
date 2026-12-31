@@ -439,12 +439,14 @@ impl<S: Locking, N: Noting> Pass<'_, S, N> {
         let ended = wait.ended.as_ref();
         let provider = ended.and_then(|ended| ended.provider.clone());
         let account = self.read(&wait.account).await?;
-        if let Some(shut) = account.filter(|one| self.dialect.is_shut(&one.policy)) {
-            let opened = self.dialect.opened(&shut.policy, provider.as_deref());
-            if let Some(policy) = opened {
-                if !self.write(&wait.account, &shut.policy, policy).await? {
-                    return Ok(());
-                }
+        let shut = account.filter(|one| self.dialect.is_shut(&one.policy));
+        let opened = shut.and_then(|one| {
+            let opened = self.dialect.opened(&one.policy, provider.as_deref())?;
+            Some((one.policy, opened))
+        });
+        if let Some((shut, opened)) = opened {
+            if !self.write(&wait.account, &shut, opened).await? {
+                return Ok(());
             }
         }
         wait.own = Own::Set;

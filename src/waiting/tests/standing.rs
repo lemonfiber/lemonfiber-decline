@@ -159,3 +159,28 @@ async fn a_code_that_ends_right_after_the_account_was_opened_stays_ended() {
 
     assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
 }
+
+/// The server refuses the write that gives a person their account back, so it is made at the next
+/// look.
+#[tokio::test]
+async fn an_account_the_server_would_not_open_again_is_opened_at_a_later_look() {
+    let house = House::code_used();
+    let books = Books::offering(true);
+    let (waiting, _) = house.look(&books, Waiting::default()).await;
+    let waiting = waiting.chosen(Settling {
+        token: TokenHash::of("secret"),
+        account: "known".to_owned(),
+        last_in: Some(1_400),
+        at: NOW,
+    });
+    let claimed = books.claimed();
+
+    put(&house.writing, Err(Not::Given));
+    let (waiting, ended) = house.look(&claimed, waiting).await;
+    assert_eq!(ended, Ok(()));
+    assert!(waiting.ended("known").is_some());
+    put(&house.writing, Ok(()));
+    let _ = house.look(&claimed, waiting).await;
+
+    assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
+}
