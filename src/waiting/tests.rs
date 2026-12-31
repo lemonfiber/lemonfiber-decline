@@ -9,7 +9,7 @@ use crate::formats::decline::{
 };
 use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::server::Dialect;
-use crate::formats::waiting::Waiting;
+use crate::formats::waiting::{Before, Waiting};
 use crate::formats::TokenHash;
 use crate::locking::{Entry, Locking, Not, Short, NOBODY};
 use crate::media::{Account, By, Server, Silent};
@@ -342,6 +342,30 @@ async fn only_a_sign_in_from_before_the_invitation_uses_no_code() {
         let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
 
         assert_eq!(waiting.used.first().map(|used| used.at), used);
+    }
+}
+
+/// What was read before the code was told decides, whatever either clock says.
+#[tokio::test]
+async fn any_moment_but_the_one_read_before_the_code_was_told_uses_it() {
+    for (read, last_in, uses) in [
+        (None, ISSUED - 500, 1),
+        (Some(ISSUED - 500), ISSUED - 500, 0),
+        (Some(ISSUED + 50), ISSUED + 50, 0),
+    ] {
+        let house = House {
+            last_in: Some(last_in),
+            ..House::invited()
+        };
+        let told = Waiting::default().told(Before {
+            token: TokenHash::of("secret"),
+            last_in: read,
+            at: ISSUED,
+        });
+
+        let (waiting, _) = house.look(&Books::offering(true), told).await;
+
+        assert_eq!(waiting.used.len(), uses, "{read:?}");
     }
 }
 
