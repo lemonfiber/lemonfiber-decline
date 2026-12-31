@@ -339,6 +339,7 @@ fn invited(config: &Config, lapses: u64) {
             lapses,
             sealed: None,
             code: false,
+            keep: false,
         }],
     );
     config.write(File::Table, &table.written());

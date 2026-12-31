@@ -83,7 +83,7 @@ fn asked(at: SocketAddr, key: &str) -> Option<decline::Adapter> {
 fn it_says_it_speaks_invite_decline_for_itself() {
     let about = about();
 
-    assert_eq!(about.speaks, vec!["invite.decline@1.1".to_owned()]);
+    assert_eq!(about.speaks, vec!["invite.decline@1.2".to_owned()]);
     assert_eq!(about.upstream, UPSTREAM);
 }
 
@@ -108,15 +108,16 @@ async fn the_core_holds_it_to_a_key_and_applies_the_invitations_over_the_contrac
     );
 
     let invitations = Invitations {
-        claimed: Claimed::OwnWrites,
+        claimed: Some(Claimed::OwnWrites),
         invitations: vec![Declinable {
             token: TokenHash::of("token").as_str().to_owned(),
             account: "4f1c".to_owned(),
             name: "Ana".to_owned(),
             issued: 1_000,
             lapses: 2_000,
-            sealed: None,
+            sealed: "sealed".to_owned(),
             code: false,
+            keep: false,
         }],
         least: None,
     };

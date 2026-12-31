@@ -4,12 +4,14 @@ use serde_json::{json, Value};
 
 use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
+use crate::formats::server::Whose;
 use crate::formats::waiting::Waiting;
 use crate::media::{Account, By, Silent};
 use crate::policy::{self, PROVIDER};
 
 mod again;
 mod many;
+mod whose;
 
 const FELL: u64 = 1_790_000_000;
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";
@@ -87,7 +89,13 @@ impl House {
     }
 
     async fn pass(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
-        passed(now, locks, self, self, |_, _| Some(false)).await
+        self.pass_for(now, locks, &Whose::Everybody).await
+    }
+
+    /// One pass that may take over the locks of `whose` alone.
+    async fn pass_for(&self, now: u64, locks: Locks, whose: &Whose) -> (Locks, Result<(), Short>) {
+        let closed = |_: &str, _: u64| Some(false);
+        passed(now, locks, self, self, (whose, closed)).await
     }
 }
 
@@ -369,9 +377,13 @@ async fn an_account_that_is_on_or_gone_or_closed_leaves_no_lock() {
     assert!(locks.kept.is_empty());
 
     let closed = House::locked();
-    let (locks, _) = passed(FELL + 5, Locks::default(), &closed, &closed, |id, _| {
-        Some(id == "8c7a")
-    })
+    let (locks, _) = passed(
+        FELL + 5,
+        Locks::default(),
+        &closed,
+        &closed,
+        (&Whose::Everybody, |id: &str, _: u64| Some(id == "8c7a")),
+    )
     .await;
     assert!(locks.kept.is_empty());
     assert_eq!(closed.of("IsDisabled"), json!(true));
@@ -381,7 +393,14 @@ async fn an_account_that_is_on_or_gone_or_closed_leaves_no_lock() {
 async fn an_account_whose_refusal_cannot_be_read_stays_off_and_says_so() {
     let house = House::locked();
 
-    let (locks, _) = passed(FELL + 5, Locks::default(), &house, &house, |_, _| None).await;
+    let (locks, _) = passed(
+        FELL + 5,
+        Locks::default(),
+        &house,
+        &house,
+        (&Whose::Everybody, |_: &str, _: u64| None),
+    )
+    .await;
 
     assert_eq!(stands(&locks), [Standing::NotTold(Untold::Unread)]);
     assert_eq!(house.of("IsDisabled"), json!(true));
@@ -577,7 +596,14 @@ async fn an_account_closed_after_a_takeover_was_cut_off_is_never_switched_on() {
         answers(&house.writing, true);
         house.happened();
 
-        let (locks, ended) = passed(FELL + 15, locks, &house, &house, |_, _| closed).await;
+        let (locks, ended) = passed(
+            FELL + 15,
+            locks,
+            &house,
+            &house,
+            (&Whose::Everybody, |_: &str, _: u64| closed),
+        )
+        .await;
 
         assert_eq!(ended, Ok(()));
         assert_eq!(stands(&locks), [standing]);

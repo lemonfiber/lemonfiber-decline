@@ -12,6 +12,7 @@ fn invitation(token: &str, lapses: u64) -> Invitation {
         lapses,
         sealed: None,
         code: false,
+        keep: false,
     }
 }
 
@@ -218,4 +219,26 @@ fn lapses_in_another_format_are_refused() {
     let refused = Lapses::read("{\"format\": 0, \"lapses\": []}").err();
 
     assert_eq!(refused.map(|one| one.file), Some(File::Lapses.name()));
+}
+
+/// A table that does not say whether an account was there before its invitation is one of accounts
+/// to keep.
+#[test]
+fn an_account_a_table_says_nothing_of_is_kept() {
+    let mut said = serde_json::from_str::<serde_json::Value>(
+        &Table::of(LEAST, vec![invitation("one", 2_000)]).written(),
+    )
+    .unwrap_or_default();
+    let kept = |said: &serde_json::Value| {
+        Table::read(&said.to_string()).map(|table| table.invitations.iter().all(|one| one.keep))
+    };
+    assert_eq!(kept(&said), Ok(false));
+
+    let row = said.pointer_mut("/invitations/0");
+    let taken = row
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|row| row.remove("keep"));
+
+    assert!(taken.is_some());
+    assert_eq!(kept(&said), Ok(true));
 }

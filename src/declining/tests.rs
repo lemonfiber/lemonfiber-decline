@@ -83,6 +83,7 @@ fn table() -> Table {
             lapses: 2_000,
             sealed: None,
             code: false,
+            keep: false,
         }],
     )
 }

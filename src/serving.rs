@@ -14,7 +14,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 use crate::formats::decline::{File, Key, Lapses, Refusals};
-use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::Unreadable;
 use crate::lapsing::{Taken, Taking};
 use crate::limit::{Limit, Limiter};
@@ -279,6 +279,19 @@ pub(crate) async fn acted_on(settings: &Settings) -> Option<(Dialect, lemonfiber
             let base = lemonfiber_pinned::Https::parse(&server.address)?;
             Some((server.native, base))
         }
+    }
+}
+
+/// Whose locks may be taken over on the media server acted on: everybody's where the core did not
+/// say, and nobody's where what it handed over cannot be read back.
+pub(crate) async fn whose_locks(config: &std::path::Path) -> Whose {
+    match crate::holding::kept_in(config, File::Server.name()).await {
+        Ok(None) => Whose::Everybody,
+        Ok(Some(text)) => ActsOn::read(&text).map_or_else(
+            |_| Whose::Named(Vec::new()),
+            |server| server.locks.unwrap_or(Whose::Everybody),
+        ),
+        Err(_) => Whose::Named(Vec::new()),
     }
 }
 

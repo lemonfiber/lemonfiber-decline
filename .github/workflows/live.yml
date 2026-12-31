@@ -1,0 +1,44 @@
+name: live
+
+# The service against real media servers: what the end of a window and a lock do to an account,
+# read back from the server itself. A change that touches neither the program nor this test, as
+# the pull request that pins a new image does not, has nothing here to try.
+on:
+  pull_request:
+    paths:
+      - src/**
+      - live/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/live.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    name: on ${{ matrix.server }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        server: ["10.11.11", "12.4", emby]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: The program
+        run: cargo build --locked
+      - name: What seals a password
+        run: python3 -c 'import cryptography' || sudo apt-get install -y python3-cryptography
+      - name: On a real media server
+        env:
+          SERVER: ${{ matrix.server }}
+        run: python3 live/live.py "${SERVER}" "${PWD}/target/debug/decline"

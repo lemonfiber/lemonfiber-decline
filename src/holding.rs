@@ -17,7 +17,7 @@ use lemonfiber_pinned::Https;
 use lemonfiber_ports::service::{
     ActedOn, ClaimMade, ClaimedAt, Claiming, Claims as Made, CodeUsed, Declined, Declining,
     Failure, HoldAside, Invitations, KeyHeld, Lapsed, LeftBecause, LockStanding, LockUntold,
-    LockedOut, LockedOuts, TakenBack, UnreadLock,
+    LockedOut, LockedOuts, LocksOf, TakenBack, UnreadLock,
 };
 
 use crate::claiming::Chosen;
@@ -26,7 +26,7 @@ use crate::formats::decline::{
     File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
 };
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
-use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::waiting::Waiting;
 use crate::formats::{Pins, Unreadable};
 use crate::serving::{acted_on, claimed, Service};
@@ -140,6 +140,10 @@ impl Declining for Holding {
             server: server.map(|server| ActedOn {
                 native: server.native.native().to_owned(),
                 address: server.address,
+                locks: server.locks.map(|whose| match whose {
+                    Whose::Everybody => LocksOf::Everybody,
+                    Whose::Named(accounts) => LocksOf::Named { accounts },
+                }),
             }),
         }))
     }
@@ -233,7 +237,11 @@ fn acting_on(named: ActedOn) -> Result<ActsOn, Failure> {
     })?;
     Https::parse(&named.address)
         .ok_or_else(|| refused("the media server is reached at an HTTPS address alone"))?;
-    Ok(ActsOn::at(native, named.address))
+    let whose = named.locks.map(|locks| match locks {
+        LocksOf::Everybody => Whose::Everybody,
+        LocksOf::Named { accounts } => Whose::Named(accounts),
+    });
+    Ok(ActsOn::at(native, named.address).taking(whose))
 }
 
 /// `claim` as the contract carries it.
@@ -422,8 +430,9 @@ fn table(invitations: &Invitations) -> Result<Table, Failure> {
                 name: one.name.clone(),
                 issued: one.issued,
                 lapses: one.lapses,
-                sealed: one.sealed.clone(),
+                sealed: Some(one.sealed.clone()),
                 code: one.code,
+                keep: one.keep,
             })
         })
         .collect::<Option<Vec<_>>>()

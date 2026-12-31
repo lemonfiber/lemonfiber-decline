@@ -80,6 +80,7 @@ impl Config {
                 lapses: now() + 3_600,
                 sealed: None,
                 code: false,
+                keep: false,
             }],
         );
         self.write(File::Table, &table.written());
@@ -600,6 +601,7 @@ fn lapsed(name: &str) -> Config {
             lapses: now() - 60,
             sealed: None,
             code: false,
+            keep: false,
         }],
     );
     config.write(File::Table, &table.written());

@@ -93,6 +93,7 @@ fn invitation(token: &str, issued: u64) -> Invitation {
         lapses: 2_000,
         sealed: None,
         code: false,
+        keep: false,
     }
 }
 
@@ -174,6 +175,33 @@ async fn an_account_nobody_was_seen_in_is_removed_when_its_window_closes() {
         }]
     );
     assert_eq!(server.written(), vec!["remove 8c7a".to_owned()]);
+}
+
+/// An account that was there before its invitation is switched off and kept, also where only the
+/// table read just before says so.
+#[tokio::test]
+async fn an_account_that_was_there_before_is_switched_off_and_kept() {
+    let mut keeping = table();
+    for row in &mut keeping.invitations {
+        row.keep = true;
+    }
+    for table in [keeping.clone(), table()] {
+        let server = Fake::untouched();
+
+        let lapses = pass(
+            2_000,
+            &table,
+            &Refusals::default(),
+            Lapses::default(),
+            &server,
+            Some(keeping.clone()),
+        )
+        .await;
+
+        let outcome = lapses.of(&TokenHash::of("token")).map(|one| one.outcome);
+        assert_eq!(outcome, Some(Outcome::SwitchedOff));
+        assert_eq!(server.written(), vec!["disable 8c7a".to_owned()]);
+    }
 }
 
 #[tokio::test]

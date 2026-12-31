@@ -2,14 +2,15 @@
 //!
 //! Once a minute the service reads the core's table for invitations whose lapse time
 //! has passed, that nobody declined, and that it has not already taken back. An account
-//! nobody was ever seen in is removed; one somebody has been in, which is a reset nobody
-//! took up, is switched off and kept, because it holds what they watched. One whose person
+//! the core made for its invitation and nobody was ever seen in is removed; one somebody has been
+//! in is switched off and kept, because it holds what they watched, and so is one that was there
+//! before its invitation, because it is not the core's to remove. One whose person
 //! chose a password with the invitation, or began to, or signed in with its one-time code is
 //! theirs, and left as it is.
 //!
 //! **Nothing is removed on doubt, and nothing is left open on it.** A removal needs every
-//! guard to hold on reads made just before the call: the table names the account, it is
-//! no administrator, no other provider than Jellyfin's own signs it in, the server's log
+//! guard to hold on reads made just before the call: the table names the account as one the core
+//! made, it is no administrator, no other provider than Jellyfin's own signs it in, the server's log
 //! reaches back to the issue time and holds no claim since, nobody was ever seen in it, and
 //! the table, read again, still names it under the same issue time. Where whether it was
 //! claimed cannot be read, it is switched off and kept: at once where the server answers and
@@ -171,7 +172,8 @@ where
     if account.disabled {
         return Some(Outcome::Left(Left::Disabled));
     }
-    if unclaimed && taking == Taking::Whole && removable(&account) {
+    let kept = invitation.keep || keeps(&fresh, invitation);
+    if unclaimed && taking == Taking::Whole && !kept && removable(&account) {
         server
             .remove(&invitation.account)
             .await
@@ -201,9 +203,14 @@ fn still_named(fresh: &Table, invitation: &Invitation) -> bool {
         .is_some_and(|row| row.account == invitation.account && row.issued == invitation.issued)
 }
 
+/// Whether `fresh` names the account of `invitation` as one to keep.
+fn keeps(fresh: &Table, invitation: &Invitation) -> bool {
+    fresh.find(&invitation.token).is_none_or(|row| row.keep)
+}
+
 /// Whether an account, already known to be unclaimed since the issue time, switched on,
-/// no administrator and the one the table names, may be removed: nobody was ever seen in it
-/// and what signs it in is known. Whether the server says it has a password tells nothing:
+/// no administrator and the one the table names as made for it, may be removed: nobody was ever
+/// seen in it and what signs it in is known. Whether the server says it has a password tells nothing:
 /// every invited account has one.
 fn removable(account: &Account) -> bool {
     !account.seen && account.signed_in_by == By::Own

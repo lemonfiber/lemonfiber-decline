@@ -46,11 +46,11 @@ somebody else's.
   working, and the television it was typed on stays signed in. While an invitation
   is open, wrong passwords lock nothing, so nobody can keep the invited person out.
 - It takes back every invitation whose window has closed: it removes an account
-  nobody was ever seen in, and switches off one that was offered again and not
-  taken up. An account somebody chose a password for, or opened with its one-time
+  lemonfiber made and nobody was ever seen in, and switches off any other: one that
+  was there before its invitation, or that somebody has been in. An account somebody chose a password for, or opened with its one-time
   code, is left as it is.
 - It lets an account in again fifteen minutes after Jellyfin locked it for wrong
-  passwords.
+  passwords, where lemonfiber lets it take over that account's locks.
 
 It takes nothing back while the media server does not answer.
 

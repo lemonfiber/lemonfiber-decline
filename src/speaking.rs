@@ -8,14 +8,14 @@ use std::sync::Arc;
 
 use lemonfiber_adapter_kit::Kit;
 use lemonfiber_contract::capabilities::invite::decline;
-use lemonfiber_decline::about;
+use lemonfiber_decline::statement;
 
 use crate::holding::Holding;
 use crate::serving::Service;
 
 /// `invite.decline`, served by `service` under `key`.
 pub(crate) fn kit(key: String, service: Arc<Service>) -> Kit {
-    Kit::new(key, about()).serving(decline::served(Arc::new(Holding(service))))
+    Kit::new(key, statement()).serving(decline::served(Arc::new(Holding(service))))
 }
 
 /// Answer the core on `at` under the plugin's key in its configuration, for as long as the service

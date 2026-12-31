@@ -83,7 +83,7 @@ pub const LEAST: u32 = 12;
 pub struct Invitation {
     /// The hash of its secret.
     pub token: TokenHash,
-    /// The media server's identifier for the account made for it.
+    /// The media server's identifier for its account.
     pub account: String,
     /// The name the account was made under, which the page names.
     pub name: String,
@@ -97,6 +97,15 @@ pub struct Invitation {
     pub sealed: Option<String>,
     /// Whether that password is a one-time code.
     pub code: bool,
+    /// Whether the account was there before an invitation, so it is switched off where this one
+    /// lapses and never removed. A table that does not say is one of accounts to keep.
+    #[serde(default = "unsaid")]
+    pub keep: bool,
+}
+
+/// Whether an account a table says nothing of is kept.
+const fn unsaid() -> bool {
+    true
 }
 
 impl Invitation {

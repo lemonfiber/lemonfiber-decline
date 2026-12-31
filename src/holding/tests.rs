@@ -6,8 +6,11 @@ use crate::formats::decline::{
 };
 use lemonfiber_ports::service::{
     ActedOn, Claimed, Declinable, Declined, Declining, Failure, Invitations, KeyHeld, Lapsed,
-    LeftBecause, LockStanding, LockUntold, TakenBack,
+    LeftBecause, LockStanding, LockUntold, LocksOf, TakenBack,
 };
+
+use crate::formats::server::Whose;
+use crate::serving::whose_locks;
 
 use super::Holding;
 use crate::limit::Limit;
@@ -78,8 +81,9 @@ fn invitation(token: &str) -> Declinable {
         name: "Ana".to_owned(),
         issued: 1_000,
         lapses: 2_000,
-        sealed: None,
+        sealed: "sealed".to_owned(),
         code: false,
+        keep: false,
     }
 }
 
@@ -116,7 +120,7 @@ async fn the_key_and_the_table_are_readable_by_the_service_alone() {
     assert!(holding.hold(&a_key(), &pins(), None).await.is_ok());
     assert!(holding
         .apply_invitations(&Invitations {
-            claimed: Claimed::HasPassword,
+            claimed: Some(Claimed::HasPassword),
             least: None,
             invitations: vec![invitation("token")],
         })
@@ -210,10 +214,11 @@ async fn the_invitations_applied_are_the_table_the_service_acts_on() {
     for (asked, least) in [(None, 12), (Some(4), 12), (Some(16), 16)] {
         assert!(holding
             .apply_invitations(&Invitations {
-                claimed: Claimed::HasPassword,
+                claimed: Some(Claimed::HasPassword),
                 invitations: vec![Declinable {
-                    sealed: Some("sealed".to_owned()),
+                    sealed: "sealed".to_owned(),
                     code: true,
+                    keep: false,
                     ..invitation("token")
                 }],
                 least: asked,
@@ -247,7 +252,7 @@ async fn invitations_applied_again_leave_none_of_the_earlier_ones() {
     for token in ["first", "second"] {
         assert!(holding
             .apply_invitations(&Invitations {
-                claimed: Claimed::HasPassword,
+                claimed: Some(Claimed::HasPassword),
                 least: None,
                 invitations: vec![invitation(token)],
             })
@@ -269,7 +274,7 @@ async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() 
     let holding = config.holding();
     assert!(holding
         .apply_invitations(&Invitations {
-            claimed: Claimed::HasPassword,
+            claimed: Some(Claimed::HasPassword),
             least: None,
             invitations: vec![invitation("token")],
         })
@@ -289,7 +294,7 @@ async fn an_invitation_whose_token_is_no_sha256_is_refused_and_the_table_kept() 
         assert!(matches!(
             holding
                 .apply_invitations(&Invitations {
-                    claimed: Claimed::HasPassword,
+                    claimed: Some(Claimed::HasPassword),
                     least: None,
                     invitations: vec![invitation("other"), one],
                 })
@@ -312,7 +317,7 @@ async fn what_cannot_be_written_is_refused() {
     assert!(matches!(
         holding
             .apply_invitations(&Invitations {
-                claimed: Claimed::HasPassword,
+                claimed: Some(Claimed::HasPassword),
                 least: None,
                 invitations: vec![invitation("token")],
             })
@@ -527,6 +532,7 @@ async fn the_media_server_handed_over_is_kept_and_answered() {
     let emby = ActedOn {
         native: "emby".to_owned(),
         address: "https://emby:8920".to_owned(),
+        locks: Some(LocksOf::Everybody),
     };
 
     let handed = holding.hold(&a_key(), &pins(), Some(emby.clone())).await;
@@ -547,6 +553,7 @@ async fn a_media_server_this_service_cannot_act_on_is_refused_and_no_key_is_take
         let server = ActedOn {
             native: native.to_owned(),
             address: address.to_owned(),
+            locks: None,
         };
 
         let handed = config.holding().hold(&a_key(), &pins(), Some(server)).await;
@@ -554,6 +561,41 @@ async fn a_media_server_this_service_cannot_act_on_is_refused_and_no_key_is_take
         assert!(matches!(handed, Err(Failure::Refused { .. })), "{native}");
         assert_eq!(config.read(File::Key), "");
     }
+}
+
+/// Whose locks may be taken over is kept with the server it is said of, and answered: everybody's
+/// where it is not said, and nobody's where what is kept cannot be read.
+#[tokio::test]
+async fn whose_locks_may_be_taken_over_is_kept_with_the_server() {
+    let config = Config::new("whose-locks");
+    assert_eq!(whose_locks(&config.0).await, Whose::Everybody);
+    let named = LocksOf::Named {
+        accounts: vec!["4F1C".to_owned()],
+    };
+    for (said, whose) in [
+        (None, Whose::Everybody),
+        (Some(LocksOf::Everybody), Whose::Everybody),
+        (Some(named), Whose::Named(vec!["4F1C".to_owned()])),
+    ] {
+        let server = ActedOn {
+            native: "jellyfin".to_owned(),
+            address: "https://jellyfin:8920".to_owned(),
+            locks: said,
+        };
+        let holding = config.holding();
+
+        let handed = holding.hold(&a_key(), &pins(), Some(server.clone())).await;
+
+        assert!(handed.is_ok());
+        let held = holding.held().await.ok().flatten();
+        assert_eq!(held.and_then(|held| held.server), Some(server));
+        assert_eq!(whose_locks(&config.0).await, whose);
+    }
+
+    let _ = std::fs::write(config.0.join(File::Server.name()), "no server");
+    assert_eq!(whose_locks(&config.0).await, Whose::Named(Vec::new()));
+    let _ = std::fs::write(config.0.join(File::Server.name()), [0xff, 0xfe]);
+    assert_eq!(whose_locks(&config.0).await, Whose::Named(Vec::new()));
 }
 
 /// Everything a hold set aside is answered while it stands, so it can be put back where this
