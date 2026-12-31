@@ -89,6 +89,11 @@ The design is written up in the specification:
 After the clock is set back, the service reads the media server's whole log from that
 moment on at every look, until the clock has caught up.
 
+On Emby, a device where somebody signs in with the invitation's old password or one-time code
+at the very moment a new password is set can stay signed in to that account unseen, if somebody
+else signs in on the same device right after. Changing the password again, in Emby or with a new
+invitation, ends that.
+
 ## Building and testing
 
 You need Rust (the version in [`rust-toolchain.toml`](rust-toolchain.toml)) and
