@@ -13,7 +13,7 @@ use crate::formats::waiting::Waiting;
 use crate::formats::Unreadable;
 use crate::locking::{Beneath, Keeping as _, Short};
 use crate::media::{normalised, MediaServer};
-use crate::waiting::Known;
+use crate::waiting::{Known, Noting as _};
 
 /// How often the service looks for accounts the media server locked.
 pub(super) const LOOK: Duration = Duration::from_secs(10);
@@ -141,13 +141,7 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
             return Ok(());
         }
     };
-    let waiting = match records.waiting().await {
-        Ok(waiting) => waiting,
-        Err(unreadable) => fresh(config, File::Waiting, &unreadable, at)
-            .await
-            .then(Waiting::default)
-            .ok_or(Short::Unkept)?,
-    };
+    let waiting = waiting_accounts(config, at).await?;
     let lapses = records.lapses().await.ok();
     let known = Known {
         table: &table,
@@ -160,6 +154,43 @@ async fn waited(config: &Path, server: &MediaServer, at: u64) -> Result<(), Shor
     crate::waiting::passed(at, &known, waiting, server, &records)
         .await
         .1
+}
+
+/// The record of waiting accounts, or a fresh one where it cannot be read and was set aside.
+async fn waiting_accounts(config: &Path, at: u64) -> Result<Waiting, Short> {
+    match Records(config).waiting().await {
+        Ok(waiting) => Ok(waiting),
+        Err(unreadable) => fresh(config, File::Waiting, &unreadable, at)
+            .await
+            .then(Waiting::default)
+            .ok_or(Short::Unkept),
+    }
+}
+
+/// When somebody was last in each account whose one-time code `table` is the first to bring, read
+/// and recorded, where the caller holds the lock on what is recorded and has not written `table`
+/// yet. A table that brings none asks the media server nothing.
+///
+/// # Errors
+///
+/// Why the media server did not say it, or that it could not be recorded.
+pub(crate) async fn read_first(service: &Service, table: &Table) -> Result<(), Short> {
+    if !table.invitations.iter().any(|one| one.code) {
+        return Ok(());
+    }
+    let config = &service.settings.config;
+    let records = Records(config);
+    let at = now();
+    let handed = records.table().await.unwrap_or_default();
+    let before = waiting_accounts(config, at).await?;
+    let server = media_server(&service.settings).await;
+    let tables = (table, &handed);
+    let waiting = crate::waiting::read_first(at, tables, before.clone(), server.as_ref()).await?;
+    if waiting == before || records.note(&waiting).await {
+        Ok(())
+    } else {
+        Err(Short::Unkept)
+    }
 }
 
 /// The accounts the media server locked looked for, and each carried on.

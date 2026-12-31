@@ -81,6 +81,18 @@ pub(crate) struct Used {
     pub(crate) at: u64,
 }
 
+/// When somebody was last in an account, as the media server said it while the core handed over
+/// the invitation whose one-time code opens it: before anybody was told that code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Before {
+    /// The hash of the invitation's secret.
+    pub(crate) token: TokenHash,
+    /// That moment, in seconds since the Unix epoch; none where nobody ever was.
+    pub(crate) last_in: Option<u64>,
+    /// When it was read, in seconds since the Unix epoch.
+    pub(crate) at: u64,
+}
+
 /// Every account that waits for its person, and every one-time code used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Waiting {
@@ -92,6 +104,9 @@ pub(crate) struct Waiting {
     pub(crate) used: Vec<Used>,
     /// Every invitation whose decline is not finished.
     pub(crate) declining: Vec<Declining>,
+    /// When somebody was last in each account before its code was told.
+    #[serde(default)]
+    pub(crate) before: Vec<Before>,
 }
 
 impl Default for Waiting {
@@ -101,6 +116,7 @@ impl Default for Waiting {
             kept: Vec::new(),
             used: Vec::new(),
             declining: Vec::new(),
+            before: Vec::new(),
         }
     }
 }
@@ -177,6 +193,21 @@ impl Waiting {
         for wait in self.kept.iter_mut().filter(|one| &one.token == token) {
             wait.last_in = last_in;
         }
+        for before in self.before.iter_mut().filter(|one| &one.token == token) {
+            before.last_in = last_in;
+        }
+        self
+    }
+
+    /// What was read of the account the invitation `token` opens before its code was told.
+    pub(crate) fn before(&self, token: &TokenHash) -> Option<&Before> {
+        self.before.iter().find(|one| &one.token == token)
+    }
+
+    /// These, with `before` read.
+    #[must_use]
+    pub(crate) fn told(mut self, before: Before) -> Self {
+        self.before.push(before);
         self
     }
 
@@ -195,13 +226,16 @@ impl Waiting {
         self
     }
 
-    /// These, without each code used long before `now` whose account waits no more.
+    /// These, without each code used, and each account read, long before `now` whose account
+    /// waits no more.
     #[must_use]
     pub(crate) fn pruned(mut self, now: u64) -> Self {
         let kept = &self.kept;
-        self.used.retain(|one| {
-            one.at.saturating_add(KEPT_FOR) > now || kept.iter().any(|wait| wait.token == one.token)
-        });
+        let needed = |at: u64, token: &TokenHash| {
+            at.saturating_add(KEPT_FOR) > now || kept.iter().any(|wait| &wait.token == token)
+        };
+        self.used.retain(|one| needed(one.at, &one.token));
+        self.before.retain(|one| needed(one.at, &one.token));
         self
     }
 

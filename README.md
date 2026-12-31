@@ -45,10 +45,13 @@ somebody else's.
 - It looks whether somebody signed in with a one-time code. If so, the code stops
   working, and the television it was typed on stays signed in. While an invitation
   is open, wrong passwords lock nothing, so nobody can keep the invited person out.
+  When it takes an invitation with a code from lemonfiber, it first reads when
+  somebody was last in that account, and any other moment named later is the code
+  being used. While the media server does not answer, it takes no such invitation.
 - It takes back every invitation whose window has closed: it removes an account
   lemonfiber made and nobody was ever seen in, and switches off any other: one that
-  was there before its invitation, or that somebody has been in. An account somebody chose a password for, or opened with its one-time
-  code, is left as it is.
+  was there before its invitation, or that somebody has been in. An account
+  somebody chose a password for, or opened with its one-time code, is left as it is.
 - It lets an account in again fifteen minutes after Jellyfin locked it for wrong
   passwords, where lemonfiber lets it take over that account's locks.
 

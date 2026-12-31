@@ -15,10 +15,14 @@ use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::server::Dialect;
-use crate::formats::waiting::{Ended, Own, Wait, Waiting};
+use crate::formats::waiting::{Before, Ended, Own, Wait, Waiting};
 use crate::formats::TokenHash;
 use crate::locking::{Locking, Not, Short};
 use crate::media::{normalised, Account, By, Server};
+
+/// How long after it was made an invitation is taken for one whose code nobody was told yet, in
+/// seconds. An older one is handed over anew because what this service had on record is lost.
+const JUST_MADE: u64 = 10 * 60;
 
 /// What is on record of the invitations and the accounts they were made for.
 pub(crate) struct Known<'a> {
@@ -68,6 +72,41 @@ enum Over {
 
 /// The waiting accounts as a pass left them, and why it ended early where it did.
 type Passed = (Waiting, Result<(), Short>);
+
+/// `waiting` with when somebody was last in each account whose one-time code `table` is the first
+/// to bring, `handed` being the table held until now, or why the media server did not say.
+///
+/// The core tells nobody a code before this service took the table. So whatever the server names
+/// for the account later, and does not name here, is somebody using that code, by any clock.
+pub(crate) async fn read_first(
+    now: u64,
+    (table, handed): (&Table, &Table),
+    mut waiting: Waiting,
+    server: Option<&impl Locking>,
+) -> Result<Waiting, Short> {
+    let first = |one: &&Invitation| {
+        one.code
+            && now.saturating_sub(one.issued) < JUST_MADE
+            && handed.find(&one.token).is_none()
+            && waiting.before(&one.token).is_none()
+    };
+    let first: Vec<Invitation> = table.invitations.iter().filter(first).cloned().collect();
+    for invitation in first {
+        let server = server.ok_or(Short::Unhanded)?;
+        let account = match server.account_of(&invitation.account).await {
+            Ok(account) => account,
+            Err(not) => Short::of(not).map_or(Ok(None), Err)?,
+        };
+        if let Some(account) = account.filter(|one| one.last_in != Some(u64::MAX)) {
+            waiting = waiting.told(Before {
+                token: invitation.token,
+                last_in: account.last_in,
+                at: now,
+            });
+        }
+    }
+    Ok(waiting)
+}
 
 /// One pass at `now` over the accounts in `waiting` and the invitations open in `known`, on a
 /// server that answers in `dialect`.
@@ -219,6 +258,9 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
     /// Where the code of an earlier invitation of the same account ended, this service may have
     /// shut the account after the core made it ready for this one, so it is opened first: until
     /// then the earlier one stays on record.
+    ///
+    /// Where nothing was read of the account before its code was told, a sign-in dated before the
+    /// invitation is taken for none with its code, and any other for one.
     async fn begun(&mut self, invitation: &Invitation) -> Result<(), Short> {
         let id = &invitation.account;
         let Some(account) = self.read(id).await?.filter(|one| !one.disabled) else {
@@ -245,7 +287,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
                 .allowed(&account.policy, before.and_then(|wait| wait.allowed)),
             since: self.now,
             opened: false,
-            last_in: account.last_in.filter(|at| *at <= invitation.issued),
+            last_in: match self.waiting.before(&invitation.token) {
+                Some(before) => before.last_in,
+                None => account.last_in.filter(|at| *at < invitation.issued),
+            },
             own: Own::NotAsked,
             ended: None,
         };

@@ -27,6 +27,7 @@ use crate::limit::Limit;
 use crate::locking::NOBODY;
 
 mod finishing;
+mod handing;
 
 const SECRET: &str = "the-secret-of-the-link";
 const INTERIM: &str = "bcdfghjkmn";

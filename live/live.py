@@ -98,21 +98,21 @@ def handed():
     asked("apply_invitations", invitations={"claimed": "has-password" if NATIVE == "jellyfin" else "own-writes", "invitations": TABLE, "least": 12})
 
 
-def offered(name, who, word, code=False, window=7200, keep=False):
+def offered(name, who, word, code=False, window=7200, keep=False, ahead=0):
     secret = fresh()
     time.sleep(1.2)
-    issued = int(time.time())
+    issued = int(time.time()) + ahead
     row = {"token": hashlib.sha256(secret.encode()).hexdigest(), "account": who, "name": name, "issued": issued, "lapses": issued + window, "sealed": sealed(secret, who, issued, word), "code": code}
     TABLE.append({**row, "keep": True} if keep else row)
     handed()
     return secret
 
 
-def invited(name, code=False, window=7200):
+def invited(name, code=False, window=7200, ahead=0):
     word = secrets.token_hex(8) if code else fresh()
     SECRETS.append(word)
     who = server.made(name, word)
-    return offered(name, who, word, code, window), word, who
+    return offered(name, who, word, code, window, ahead=ahead), word, who
 
 
 def whole(who):
@@ -299,6 +299,9 @@ def lapsed():
     _, at_once, hasty = invited("ivo", code=True, window=window)
     server.signed("ivo", at_once, "television")
     seen("a code used at once: issued, last sign-in", (TABLE[-1]["issued"], server.user(hasty).get("LastLoginDate")))
+    _, early, behind = invited("ila", code=True, window=window, ahead=20)
+    server.signed("ila", early, "television")
+    seen("a code used on a server whose clock runs behind: issued, last sign-in", (TABLE[-1]["issued"], server.user(behind).get("LastLoginDate")))
     hers = server.by_hand("mia", fresh())
     chosen_for_her = whole(hers)
     held("an account made by hand has the choices made for it", chosen_for_her.get("Policy.EnableAllFolders") is False and chosen_for_her.get("Configuration.SubtitleLanguagePreference") == "dut")
@@ -317,8 +320,8 @@ def lapsed():
         links.append(offered(name, who, word, window=window, keep=True))
     seen("last sign-in, last activity of each reset", [(before[who].get("LastLoginDate"), before[who].get("LastActivityDate")) for who in (hers, been)])
     held("nobody was ever in the one", not any(before[hers].get(one) for one in ("LastLoginDate", "LastActivityDate")))
-    until(lambda: all(came_to(who) for who in (never, hers, been, theirs, television_of, hasty)), 150)
-    seen("what each came to", {name: came_to(who) for name, who in (("made for it, never used", never), ("made by hand, never used", hers), ("made by hand, used", been), ("chosen in time", theirs), ("its code used", television_of), ("its code used at once", hasty))})
+    until(lambda: all(came_to(who) for who in (never, hers, been, theirs, television_of, hasty, behind)), 150)
+    seen("what each came to", {name: came_to(who) for name, who in (("made for it, never used", never), ("made by hand, never used", hers), ("made by hand, used", been), ("chosen in time", theirs), ("its code used", television_of), ("its code used at once", hasty), ("its code used, clock behind", behind))})
     if NATIVE == "jellyfin":
         everybody = server.call("/Users", token=server.key)[1]
         held("one made for its invitation and never used is gone", came_to(never) == "removed" and server.call(f"/Users/{never}", token=server.key)[0] == 404 and not any(same(one["Id"], never) for one in everybody))
@@ -333,6 +336,8 @@ def lapsed():
     left = differing(before[beside], whole(beside))
     held("one nobody invited is untouched", not left, left)
     held("one whose code was used is left as it is", policy(television_of).get("IsDisabled") is False and alive(television) and not opens("ivy", code))
+    for what, name, word, who in (("at once", "ivo", at_once, hasty), ("on a server whose clock runs behind", "ila", early, behind)):
+        held(f"one whose code was used {what} is left as it is", came_to(who) == {"left": {"why": "claimed"}} and policy(who).get("IsDisabled") is False and not opens(name, word))
     held("the links are no longer open", all("no longer open" in page(one)[1] for one in links))
 
 

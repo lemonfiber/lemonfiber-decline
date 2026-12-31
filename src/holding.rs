@@ -29,7 +29,8 @@ use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::waiting::Waiting;
 use crate::formats::{Pins, Unreadable};
-use crate::serving::{acted_on, claimed, Service};
+use crate::locking::Short;
+use crate::serving::{acted_on, claimed, read_first, Service};
 
 /// The name the service gives itself in a failure.
 const SERVICE: &str = "decline";
@@ -151,6 +152,9 @@ impl Declining for Holding {
     async fn apply_invitations(&self, invitations: &Invitations) -> Result<(), Failure> {
         let table = table(invitations)?;
         let _recording = self.0.recording.lock().await;
+        read_first(&self.0, &table)
+            .await
+            .map_err(|short| refused(untaken(short)))?;
         self.written(File::Table, &table.written()).await
     }
 
@@ -441,6 +445,18 @@ fn table(invitations: &Invitations) -> Result<Table, Failure> {
             refused("an invitation's token is not a SHA-256 in lower-case hexadecimal")
         })?;
     Ok(Table::of(invitations.least.unwrap_or(LEAST), rows))
+}
+
+/// Why a table that brings a one-time code was not taken: nothing would tell when somebody uses
+/// that code.
+const fn untaken(short: Short) -> &'static str {
+    match short {
+        Short::Unkept => "when somebody was last in an account could not be written down",
+        Short::Unhanded => "no key or no certificate pin is held for the media server",
+        Short::Silent | Short::Keyless | Short::Refused => {
+            "the media server did not say when somebody was last in an account"
+        }
+    }
 }
 
 /// Whether `token` is a SHA-256 in lower-case hexadecimal.

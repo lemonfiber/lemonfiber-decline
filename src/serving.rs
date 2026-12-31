@@ -35,7 +35,7 @@ mod looking;
 mod recording;
 
 pub(crate) use choosing::claimed;
-pub(crate) use looking::locking;
+pub(crate) use looking::{locking, read_first};
 
 use recording::Records;
 

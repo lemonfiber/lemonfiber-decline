@@ -325,11 +325,15 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
     assert!(waiting.was_used(&TokenHash::of("secret")));
 }
 
-/// A sign-in from before the invitation is nobody using its code, and one the server gives no
-/// readable moment for is taken as one just now.
+/// Where nothing was read before the code was told, a sign-in from before the invitation is
+/// nobody using it, and one the server gives no readable moment for is taken as one just now.
 #[tokio::test]
-async fn only_a_sign_in_after_the_invitation_was_made_uses_its_code() {
-    for (last_in, used) in [(ISSUED, None), (u64::MAX, Some(NOW))] {
+async fn only_a_sign_in_from_before_the_invitation_uses_no_code() {
+    for (last_in, used) in [
+        (ISSUED - 1, None),
+        (ISSUED, Some(ISSUED)),
+        (u64::MAX, Some(NOW)),
+    ] {
         let house = House {
             last_in: Some(last_in),
             ..House::invited()

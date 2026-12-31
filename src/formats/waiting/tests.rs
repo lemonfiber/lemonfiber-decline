@@ -1,4 +1,4 @@
-use super::{Declining, Ended, Own, Wait, Waiting, KEPT_FOR};
+use super::{Before, Declining, Ended, Own, Wait, Waiting, KEPT_FOR};
 use crate::formats::TokenHash;
 
 fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
@@ -46,6 +46,34 @@ fn the_use_of_a_code_is_noted_once_and_outlives_the_waiting() {
     assert_eq!(used.pruned(100 + KEPT_FOR).used.len(), 1);
     assert_eq!(over.clone().pruned(99 + KEPT_FOR).used.len(), 1);
     assert!(over.pruned(100 + KEPT_FOR).used.is_empty());
+}
+
+#[test]
+fn what_was_read_before_a_code_was_told_moves_with_the_services_own_sign_in_and_is_dropped() {
+    let token = TokenHash::of("secret");
+    let told = Waiting::default().told(Before {
+        token: token.clone(),
+        last_in: None,
+        at: 100,
+    });
+
+    let entered = told.entered(&token, Some(90));
+    assert_eq!(
+        entered.before(&token).map(|before| before.last_in),
+        Some(Some(90))
+    );
+    assert_eq!(entered.before(&TokenHash::of("other")), None);
+
+    assert_eq!(entered.clone().pruned(99 + KEPT_FOR), entered);
+    let waits = entered.clone().with(wait("secret", "known", None));
+    assert_eq!(waits.pruned(100 + KEPT_FOR).before.len(), 1);
+    assert!(entered.pruned(100 + KEPT_FOR).before.is_empty());
+}
+
+#[test]
+fn a_record_that_names_nothing_read_before_a_code_was_told_is_read() {
+    let text = r#"{"format": 1, "kept": [], "used": [], "declining": []}"#;
+    assert_eq!(Waiting::read(text), Ok(Waiting::default()));
 }
 
 #[test]
