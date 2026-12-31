@@ -28,18 +28,6 @@ async fn try_again(ana: &Invited, password: &str, turn: u64) {
     again(ana.service.clone(), by, words, Duration::ZERO).await;
 }
 
-/// Somebody invited with a one-time code on Emby, which does what is `odd`.
-fn on_emby(name: &str, odd: Odd) -> Invited {
-    let ana = Invited::by(name, true);
-    with(&ana.house, |house| {
-        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
-        house.odd = odd;
-    });
-    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
-    ana.config.write(File::Server, &server.written());
-    ana
-}
-
 fn finished(ana: &Invited) -> Option<bool> {
     let claims = ana.claims();
     claims.of(&TokenHash::of(SECRET)).map(|one| one.finished)
@@ -333,11 +321,11 @@ async fn a_code_used_right_after_a_silence_ends_at_the_first_look_that_is_answer
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
 }
 
-/// Emby lets a sign-in with the code through as the password changes, and only the password set
-/// once more ends it. That is done as soon as the first one proves itself, though its person typed
-/// another meanwhile and was told that the first one counts.
+/// Emby lets a sign-in with the code through as the password changes, and only switching the account
+/// off ends it. That is done as soon as the password proves itself, though its person typed another
+/// meanwhile and was told that the first one counts.
 #[tokio::test]
-async fn on_emby_a_password_that_proves_itself_later_is_set_once_more() {
+async fn on_emby_a_password_that_proves_itself_later_ends_every_session() {
     for typed_another in [false, true] {
         let ana = Invited::by(&format!("emby-later-{typed_another}"), true);
         with(&ana.house, |house| {
@@ -357,8 +345,14 @@ async fn on_emby_a_password_that_proves_itself_later_is_set_once_more() {
 
         try_again(&ana, &MINE, 1).await;
 
-        let set = ana.asked().iter().filter(|one| **one == "password").count();
-        assert_eq!(set, 1, "{typed_another}");
+        let asked = ana.asked();
+        let times = |what: &str| asked.iter().filter(|one| **one == what).count();
+        assert_eq!(
+            (times("password"), times("policy")),
+            (0, 2),
+            "{typed_another}"
+        );
+        assert_eq!(ana.policy("IsDisabled"), json!(false), "{typed_another}");
         assert_eq!(finished(&ana), Some(true), "{typed_another}");
         assert_eq!(ana.password(), *MINE);
     }
@@ -368,7 +362,7 @@ async fn on_emby_a_password_that_proves_itself_later_is_set_once_more() {
 /// after. The page says that it counts, so it has to open the account.
 #[tokio::test]
 async fn on_emby_the_password_that_is_said_to_count_opens_the_account() {
-    let ana = on_emby("emby-counts", Odd::BesiegedUnanswered);
+    let ana = Invited::by("emby-counts", true).on_emby(Odd::BesiegedUnanswered);
     assert!(ana.chooses(&MINE).await.contains(UNSURE));
     assert_eq!(ana.password(), *MINE);
     with(&ana.house, |house| house.odd = Odd::Nothing);

@@ -122,6 +122,14 @@ impl Recording for Meanwhile<'_> {
     async fn record(&self, claims: &Claims) -> bool {
         self.records.record(claims).await
     }
+
+    async fn switching_off(&self, account: &str, name: Option<&str>) -> bool {
+        self.records.switching_off(account, name).await
+    }
+
+    async fn switched_on(&self, account: &str) {
+        self.records.switched_on(account).await;
+    }
 }
 
 impl Others for Meanwhile<'_> {
@@ -235,7 +243,10 @@ async fn taken(
         service.proves(claim.clone()).await;
     }
     let likely = came == Chosen::Unsure { said_yes: true } && !server.logs_by_account();
-    let made = matches!(came, Chosen::Claimed | Chosen::ClaimedNotAlone);
+    let made = matches!(
+        came,
+        Chosen::Claimed | Chosen::ClaimedNotAlone | Chosen::ClaimedOff
+    );
     let theirs = likely || made || came == Chosen::Earlier;
     let waited_for = made || matches!(came, Chosen::Unsure { .. });
     let chose = waited_for.then(|| Settling {

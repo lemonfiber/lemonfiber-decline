@@ -1,6 +1,6 @@
 //! What the core and the decline service hand each other.
 //!
-//! Nine files, in the service's configuration directory:
+//! Ten files, in the service's configuration directory:
 //!
 //! - [`File::Table`], the invitations it may act on, as the core applies them over
 //!   `invite.decline`. A token is held only as its hash.
@@ -18,6 +18,7 @@
 //! - [`File::Server`], which media server it acts on, as the core hands it with the key.
 //! - [`File::Locks`], each account the media server locked for wrong passwords, and
 //!   whether it was let in again.
+//! - [`File::Endings`], each account switched off to end its sessions and not seen to be on again.
 //!
 //! Every file is written by the service alone, owner-only.
 
@@ -48,6 +49,8 @@ pub enum File {
     Waiting,
     /// The media server it acts on.
     Server,
+    /// The accounts switched off to end every session of them.
+    Endings,
 }
 
 impl File {
@@ -64,6 +67,7 @@ impl File {
             Self::Locks => "locks.json",
             Self::Waiting => "waiting.json",
             Self::Server => "server.json",
+            Self::Endings => "endings.json",
         }
     }
 }

@@ -12,6 +12,7 @@ use super::{doubt, fresh, media_server, now, Service};
 use crate::claiming::Recording as _;
 use crate::formats::claim::Claim;
 use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
+use crate::formats::ending::Endings;
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Waiting;
@@ -137,7 +138,7 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
     let locks = if server.dialect == Dialect::Jellyfin {
         locks_sought(config, server, at).await
     } else {
-        Ok(())
+        endings_settled(config, server, at).await
     };
     waited.and(locks)
 }
@@ -302,6 +303,49 @@ async fn locks_sought(config: &Path, server: &MediaServer, at: u64) -> Result<()
         return Err(Short::Unkept);
     }
     ended
+}
+
+/// Each account switched off to end its sessions looked at once nobody is at that any more, as the
+/// lock on what is recorded tells: one that is on again or gone is off the record, and one that is
+/// off stays that way and is told from then on. None is switched on here: somebody may have
+/// switched it off since.
+async fn endings_settled(config: &Path, server: &MediaServer, at: u64) -> Result<(), Short> {
+    let records = Records(config);
+    let endings = match records.endings().await {
+        Ok(endings) => endings,
+        Err(unreadable) => fresh(config, File::Endings, &unreadable, at)
+            .await
+            .then(Endings::default)
+            .ok_or(Short::Unkept)?,
+    };
+    let mut after = endings.clone();
+    for one in &endings.accounts {
+        let read = match server.account_of(&one.account).await {
+            Ok(read) => read,
+            Err(not) => match Short::of(not) {
+                Some(short) => return Err(short),
+                None => continue,
+            },
+        };
+        if read.is_some_and(|account| account.disabled) {
+            if !one.left {
+                eprintln!(
+                    "decline: the account {} was switched off to end its sessions and that was cut \
+                     off, so it stays off; another invitation for that person, or a reset, switches \
+                     it on",
+                    one.account
+                );
+            }
+            after = after.left(&one.account);
+        } else {
+            after = after.without(&one.account);
+        }
+    }
+    if after == endings || records.note_endings(&after).await {
+        Ok(())
+    } else {
+        Err(Short::Unkept)
+    }
 }
 
 /// What one look met that the look `before` it had not: each account the media server

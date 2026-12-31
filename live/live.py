@@ -489,7 +489,7 @@ def pressing(prefix, callers, most, stubborn):
         status, answer = server.call("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": chosen}, device="other")
         opened = isinstance(answer, dict) and bool(answer.get("AccessToken"))
         took = 0 if opened else until(lambda: opens(name, chosen), 60)
-        found.append({"said": said, "status": status, "opens after": took, "code": opens(name, code), "sessions": sum(alive(token) for token in sessions), "gone after": until(lambda: not any(alive(token) for token in sessions), 60)})
+        found.append({"said": said, "status": status, "opens after": took, "code": opens(name, code), "off": policy(who).get("IsDisabled"), "sessions": sum(alive(token) for token in sessions), "gone after": until(lambda: not any(alive(token) for token in sessions), 60)})
     seen(f"{prefix}: sign-ins with the code, and what came of each choice", (calls, found))
     return found
 
@@ -502,6 +502,7 @@ def pressed():
         late = 25 if stubborn and NATIVE == "emby" else 0
         held(f"{prefix}: no session of the code goes on" + (", or it ends at the next try" if late else ""), all(one["sessions"] == 0 or (late and one["said"] != "Your password is set" and one["gone after"] is not None) for one in found), [(one["sessions"], one["gone after"]) for one in found])
         held(f"{prefix}: what the page says of each is so", all(one["said"] == "Your password is set" or (late and one["said"] == "It is not certain that your password is set") for one in found), [one["said"] for one in found])
+        held(f"{prefix}: every account is on afterwards", not any(one["off"] for one in found), [one["off"] for one in found])
         held(f"{prefix}: the chosen password opens every one", all(one["opens after"] is not None and one["opens after"] <= late for one in found), [one["opens after"] for one in found])
 
 
@@ -641,6 +642,26 @@ def settling_on_emby(who, word, chose):
     return over
 
 
+def cut_off():
+    """An account whose sessions were being ended as the service stopped: one that is off stays off and is told, until it is switched on by hand."""
+    def told():
+        try:
+            return [one["account"] for one in asked("locks")["locks"]]
+        except SystemExit:
+            return None
+
+    off, on = [(server.made(f"cut-{word}", fresh()), word) for word in ("off", "on")]
+    server.policy(off[0], IsDisabled=True)
+    record = CONFIG / "endings.json"
+    record.write_text(json.dumps({"format": 1, "accounts": [{"account": who, "name": f"cut-{word}", "at": int(time.time()), "left": False} for who, word in (off, on)]}))
+    record.chmod(0o600)
+    time.sleep(13)
+    held("an account whose ending was cut off stays off and is told, and one that is on is not", policy(off[0]).get("IsDisabled") is True and told() == [off[0]], told())
+    server.policy(off[0], IsDisabled=False)
+    time.sleep(13)
+    held("once it is on again nothing is told", told() is None and not json.loads(record.read_text())["accounts"], told())
+
+
 def beside():
     """What ends the sessions of one person leaves somebody else on the same device signed in."""
     names = {name: fresh() for name in ("una", "udo")}
@@ -722,7 +743,7 @@ def main():
             held(case.__name__, False, repr(why))
     service = stopped(service)
     only = {"pressed": pressed}.get(sys.argv[3]) if len(sys.argv) > 3 else None
-    later, cases = [], (only,) if only else {"10.11.11": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, waking, settling, beside, lapsed, numbered)}[KIND]
+    later, cases = [], (only,) if only else {"10.11.11": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, never_locked), "12.4": (pressed, waking, settling, beside, lapsed, numbered, taken_up_again, lambda: locked(pin)), "emby": (pressed, waking, settling, beside, lapsed, numbered, cut_off)}[KIND]
     for case in cases:
         try:
             later.append(case())

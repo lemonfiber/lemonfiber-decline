@@ -87,8 +87,8 @@ enum Odd {
     Besieged,
     /// The same, and its answer to the change is lost.
     BesiegedUnanswered,
-    /// It goes on listing a session of the account.
-    StaysIn,
+    /// It switches no account on that is off, and does not say so.
+    StaysOff,
     /// It lets no account be written.
     RefusesWrites,
     /// It signs nobody in, while somebody gets in to the account all the same.
@@ -177,6 +177,12 @@ async fn written(State(house): State<House>, Json(policy): Json<Value>) -> Statu
     }
     if with(&house, |house| house.odd == Odd::RefusesWrites) {
         return StatusCode::FORBIDDEN;
+    }
+    let off = |policy: &Value| policy.get("IsDisabled") == Some(&json!(true));
+    if with(&house, |house| {
+        house.odd == Odd::StaysOff && off(&house.policy) && !off(&policy)
+    }) {
+        return SILENT;
     }
     with(&house, |house| house.policy = policy);
     StatusCode::NO_CONTENT
@@ -277,14 +283,6 @@ async fn signs_out(State(house): State<House>) -> StatusCode {
     }
 }
 
-async fn listed(State(house): State<House>) -> Json<Value> {
-    if with(&house, |house| house.odd == Odd::StaysIn) {
-        Json(json!([{"UserId": "known"}]))
-    } else {
-        Json(json!([]))
-    }
-}
-
 fn keeping(house: &House) -> Router {
     Router::new()
         .route(
@@ -296,7 +294,6 @@ fn keeping(house: &House) -> Router {
         .route("/Users/{id}/Password", post(chooses))
         .route("/Users/AuthenticateByName", post(signs_in))
         .route("/Sessions/Logout", post(signs_out))
-        .route("/Sessions", get(listed))
         .route("/System/ActivityLog/Entries", get(logged))
         .route("/System/Info", get(tells))
         .with_state(house.clone())
@@ -372,6 +369,18 @@ impl Invited {
             service,
             issued,
         }
+    }
+
+    /// The same on Emby, which does what is `odd`.
+    fn on_emby(self, odd: Odd) -> Self {
+        with(&self.house, |house| {
+            house.policy =
+                json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
+            house.odd = odd;
+        });
+        let server = ActsOn::at(Dialect::Emby, self.service.settings.jellyfin.to_string());
+        self.config.write(File::Server, &server.written());
+        self
     }
 
     /// The same, somebody having signed in with its one-time code `at`, and the service having

@@ -708,6 +708,7 @@ fn a_claim_is_answered_in_the_words_of_the_minor_that_is_declared() {
             Claiming::Claimed,
             Claiming::ClaimedNotAlone,
         ),
+        (Chosen::ClaimedOff, Claiming::Used, Claiming::NotCertain),
         (unsure, Claiming::Used, Claiming::NotCertain),
         (Chosen::Earlier, Claiming::Used, Claiming::Earlier),
         (Chosen::Used, Claiming::Used, Claiming::Used),

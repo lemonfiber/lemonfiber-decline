@@ -9,6 +9,8 @@
 //! begun, and the invitation stays open: the password it opened the account with either still
 //! does, and can be replaced, or opens nothing any more, and the claim is finished by that.
 
+use serde_json::Value;
+
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
@@ -16,6 +18,8 @@ use crate::media::{normalised, Account, By, Server};
 
 mod ending;
 mod proving;
+
+use ending::Ended;
 
 /// Somebody signed in to their own account.
 pub(crate) struct SignedIn {
@@ -40,8 +44,8 @@ pub(crate) trait Person {
     /// Whether a session opened with the password an account had before can outlive a new one.
     fn leaves_sessions(&self) -> bool;
 
-    /// How many sessions of `account` are open.
-    async fn sessions(&self, account: &str) -> Result<usize, Not>;
+    /// Write `policy` back for `account`, switched `off` or on again.
+    async fn switched(&self, account: &str, policy: Value, off: bool) -> Result<(), Not>;
 
     /// Let `account` in again where the server locked it for wrong passwords.
     async fn let_in(&self, account: &str) -> Result<(), Not>;
@@ -51,6 +55,13 @@ pub(crate) trait Person {
 pub(crate) trait Recording {
     /// Write `claims` down, and whether that succeeded.
     async fn record(&self, claims: &Claims) -> bool;
+
+    /// Write down that `account`, called `name`, is about to be switched off to end its sessions,
+    /// and whether that succeeded.
+    async fn switching_off(&self, account: &str, name: Option<&str>) -> bool;
+
+    /// Write down that `account` was seen to be on again. Where that fails the next look finds out.
+    async fn switched_on(&self, account: &str);
 }
 
 /// Everybody else, while one password is being chosen.
@@ -66,6 +77,9 @@ pub(crate) enum Chosen {
     Claimed,
     /// The same, and a session opened with the password from before may still be open.
     ClaimedNotAlone,
+    /// The password they chose is set, and the account was switched off to end the sessions from
+    /// before and not seen to be on again.
+    ClaimedOff,
     /// The invitation was used already.
     Used,
     /// A password chosen with it before counts, and the one typed now does not open the account.
@@ -89,7 +103,7 @@ pub(crate) enum Chosen {
 /// account.
 ///
 /// Where one chosen before counts and a session from before that one may be open, its claim stays
-/// begun: to try it again is what ends the session. A claim that is begun once more keeps the
+/// begun: once that one is certain the session ends. A claim that is begun once more keeps the
 /// moment it was first begun at, since the password may have moved from then on.
 pub(crate) async fn chosen(
     (now, by): (u64, ChosenAt),
@@ -138,14 +152,25 @@ pub(crate) async fn chosen(
             if !recording.record(&finished).await {
                 eprintln!("decline: a password was chosen and that could not be recorded whole");
             }
-            if ending::ended(&name, invitation, chosen, (server, recording)).await {
-                return (Chosen::Claimed, finished, true);
-            }
-            eprintln!(
-                "decline: a password was chosen, and a device signed in with the one before it may \
-                 still be; another invitation for that person, used, ends that"
-            );
-            (Chosen::ClaimedNotAlone, finished)
+            let came = match ending::ended(invitation, (server, recording)).await {
+                Ended::Every => Chosen::Claimed,
+                Ended::NotCertain => {
+                    eprintln!(
+                        "decline: a password was chosen, and a device signed in with the one \
+                         before it may still be; another invitation for that person, used, ends that"
+                    );
+                    Chosen::ClaimedNotAlone
+                }
+                Ended::LeftOff => {
+                    eprintln!(
+                        "decline: a password was chosen, and the account was switched off to end \
+                         the sessions from before and not seen to be on again; another invitation \
+                         for that person, or a reset, switches it on"
+                    );
+                    Chosen::ClaimedOff
+                }
+            };
+            (came, finished)
         }
         Set::NotKnown { said_yes } => (Chosen::Unsure { said_yes }, begun),
         Set::Not(Chosen::Earlier) if server.leaves_sessions() => (Chosen::Earlier, begun),

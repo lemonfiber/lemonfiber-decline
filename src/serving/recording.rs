@@ -2,10 +2,11 @@
 
 use std::path::Path;
 
-use super::Service;
+use super::{now, Service};
 use crate::claiming::Recording;
 use crate::formats::claim::{Claim, Claims};
 use crate::formats::decline::{File, Lapses, Refusals, Table};
+use crate::formats::ending::{Ending, Endings};
 use crate::formats::lock::Locks;
 use crate::formats::waiting::{Settling, Waiting};
 use crate::formats::{TokenHash, Unreadable};
@@ -91,6 +92,16 @@ impl Records<'_> {
     pub(super) async fn waiting(&self) -> Result<Waiting, Unreadable> {
         self.read(File::Waiting, Waiting::read).await
     }
+
+    /// The accounts switched off to end every session of them.
+    pub(super) async fn endings(&self) -> Result<Endings, Unreadable> {
+        self.read(File::Endings, Endings::read).await
+    }
+
+    /// `endings` written, and whether that succeeded.
+    pub(super) async fn note_endings(&self, endings: &Endings) -> bool {
+        self.write(File::Endings, &endings.written()).await
+    }
 }
 
 impl Service {
@@ -130,6 +141,25 @@ impl Keeping for Records<'_> {
 impl Recording for Records<'_> {
     async fn record(&self, claims: &Claims) -> bool {
         self.write(File::Claims, &claims.written()).await
+    }
+
+    async fn switching_off(&self, account: &str, name: Option<&str>) -> bool {
+        let Ok(endings) = self.endings().await else {
+            return false;
+        };
+        let ending = Ending {
+            account: account.to_owned(),
+            name: name.map(str::to_owned),
+            at: now(),
+            left: false,
+        };
+        self.note_endings(&endings.with(ending)).await
+    }
+
+    async fn switched_on(&self, account: &str) {
+        if let Ok(endings) = self.endings().await {
+            let _ = self.note_endings(&endings.without(account)).await;
+        }
     }
 }
 

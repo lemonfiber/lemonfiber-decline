@@ -25,6 +25,7 @@ use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::{
     File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
 };
+use crate::formats::ending::Endings;
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::formats::waiting::Waiting;
@@ -73,6 +74,46 @@ impl Holding {
             )),
             _ => Ok(()),
         }
+    }
+
+    /// The accounts on a media server that lifts its own locks which stay switched off, since the
+    /// ending of their sessions was cut off.
+    ///
+    /// # Errors
+    ///
+    /// That there is nothing to answer of such a server where there is none, or why the record
+    /// cannot be read.
+    async fn left_off(&self) -> Result<LockedOuts, Failure> {
+        let endings = self.kept(File::Endings, Endings::read).await?;
+        let left: Vec<LockedOut> = endings
+            .accounts
+            .iter()
+            .filter(|one| one.left)
+            .map(|one| LockedOut {
+                account: one.account.clone(),
+                name: one.name.clone(),
+                administrator: false,
+                at: one.at,
+                until: one.at,
+                standing: LockStanding::NotTold {
+                    why: LockUntold::Unrecorded,
+                },
+                aside: None,
+                refused_since: None,
+            })
+            .collect();
+        if left.is_empty() {
+            return Err(Failure::Unsupported {
+                service: SERVICE.to_owned(),
+                detail: "the media server lifts its own locks".to_owned(),
+                behind: None,
+            });
+        }
+        Ok(LockedOuts {
+            locks: left,
+            unlooked_since: None,
+            unread: Vec::new(),
+        })
     }
 
     /// The record `file` as `parse` reads it, an empty one where it is not there, or why it
@@ -193,13 +234,7 @@ impl Declining for Holding {
     async fn locks(&self) -> Result<LockedOuts, Failure> {
         match acted_on(&self.0.settings).await {
             None => return Err(unreadable(File::Server)),
-            Some((Dialect::Emby, _)) => {
-                return Err(Failure::Unsupported {
-                    service: SERVICE.to_owned(),
-                    detail: "the media server lifts its own locks".to_owned(),
-                    behind: None,
-                })
-            }
+            Some((Dialect::Emby, _)) => return self.left_off().await,
             Some((Dialect::Jellyfin, _)) => {}
         }
         let locks = self.kept(File::Locks, Locks::read).await?;
@@ -239,10 +274,12 @@ const fn told(came: Chosen, minor: u32) -> Claiming {
     let knows = minor >= CERTAINTY_FROM;
     match came {
         Chosen::ClaimedNotAlone if knows => Claiming::ClaimedNotAlone,
-        Chosen::Unsure { .. } if knows => Claiming::NotCertain,
+        Chosen::ClaimedOff | Chosen::Unsure { .. } if knows => Claiming::NotCertain,
         Chosen::Earlier if knows => Claiming::Earlier,
         Chosen::Claimed | Chosen::ClaimedNotAlone => Claiming::Claimed,
-        Chosen::Used | Chosen::Unsure { .. } | Chosen::Earlier => Claiming::Used,
+        Chosen::Used | Chosen::ClaimedOff | Chosen::Unsure { .. } | Chosen::Earlier => {
+            Claiming::Used
+        }
         Chosen::NotOpen => Claiming::NotOpen,
         Chosen::TooShort(least) => Claiming::TooShort { least },
         Chosen::Unchanged => Claiming::Unchanged,

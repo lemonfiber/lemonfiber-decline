@@ -109,10 +109,10 @@ Where it was not certain that a password was set, and the service stopped or the
 stayed silent for those five minutes, wrong passwords go on locking nothing on Jellyfin until
 that person signs in or their invitation is over.
 
-On Emby, a device where somebody signs in with the invitation's old password or one-time code
-at the very moment a new password is set can stay signed in to that account unseen, if somebody
-else signs in on the same device right after. Changing the password again, in Emby or with a new
-invitation, ends that.
+On Emby, choosing a password signs everybody out of that account once: the service switches it off
+and on again, because Emby ends the sessions from before in no other way. Where Emby falls silent or
+the service stops in between, the account stays off. The page says so, and lemonfiber tells you whose
+it is. A new invitation or a reset switches it on again.
 
 On Emby, while it is not certain that a password was set, a device that was let in with the old one
 at that moment stays signed in. The first try that is certain ends that. Where none is within

@@ -1,10 +1,10 @@
-//! What a person does at the media server with a password of their own, as that person, and what
-//! others may have left on their account.
+//! What a person does at the media server with a password of their own, as that person, and what is
+//! done to their account once they chose it.
 
 use reqwest::StatusCode;
 use serde_json::Value;
 
-use super::{normalised, succeeded, Dialect, MediaServer};
+use super::{succeeded, Dialect, MediaServer};
 use crate::claiming::{Person, SignedIn};
 use crate::locking::{Locking as _, Not};
 
@@ -96,14 +96,9 @@ impl Person for MediaServer {
         self.dialect == Dialect::Emby
     }
 
-    async fn sessions(&self, account: &str) -> Result<usize, Not> {
-        let listed = self.get("/Sessions", &[]).await?.ok_or(Not::Given)?;
-        let listed = listed.as_array().ok_or(Not::Given)?;
-        let whose = |one: &&Value| {
-            let user = one.get("UserId").and_then(Value::as_str);
-            user.map(normalised) == Some(normalised(account))
-        };
-        Ok(listed.iter().filter(whose).count())
+    async fn switched(&self, account: &str, policy: Value, off: bool) -> Result<(), Not> {
+        self.rewrite(account, crate::policy::switched(policy, off))
+            .await
     }
 
     async fn let_in(&self, account: &str) -> Result<(), Not> {

@@ -145,6 +145,15 @@ fn a_chosen_password_says_who_to_sign_in_as() {
 }
 
 #[test]
+fn whoever_cannot_sign_in_yet_is_not_sent_to_try() {
+    let shown = page(&Said::ChosenOff("<Ana>".to_owned()));
+
+    assert!(shown.contains("<h1>Your password is set</h1>"));
+    assert!(shown.contains("switched off right now") && shown.contains("&lt;Ana&gt;"));
+    assert!(shown.contains("ask for a new one") && !shown.contains("Sign in now"));
+}
+
+#[test]
 fn a_password_that_may_not_be_set_is_to_be_tried_first() {
     let shown = page(&Said::Unsure("<Ana>".to_owned()));
 

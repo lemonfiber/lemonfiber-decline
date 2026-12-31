@@ -42,6 +42,8 @@ pub(crate) enum Said<'a> {
     Chosen(String),
     /// The same, and that a device signed in before that may still be.
     ChosenNotAlone(String),
+    /// That it was set, and that the account is switched off now.
+    ChosenOff(String),
     /// That it is not certain whether the password of the account called this was set.
     Unsure(String),
     /// That the password typed now was not set, and that the one chosen before counts, by whoever
@@ -61,6 +63,15 @@ pub(crate) fn page(said: &Said<'_>) -> String {
         Said::Asked(asked) => ("Choose your password", form(asked)),
         Said::Chosen(name) => ("Your password is set", chosen(name, "")),
         Said::ChosenNotAlone(name) => ("Your password is set", chosen(name, NOT_ALONE)),
+        Said::ChosenOff(name) => (
+            "Your password is set",
+            format!(
+                "<p>Your account is switched off right now, so nobody can sign in as \
+                 <strong>{}</strong> yet. Tell whoever sent the invitation, and ask for a new \
+                 one.</p>",
+                escaped(name)
+            ),
+        ),
         Said::Unsure(name) => (
             "It is not certain that your password is set",
             format!(

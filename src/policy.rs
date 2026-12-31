@@ -1,8 +1,9 @@
 //! The few fields of an account's policy the service writes, per kind of media server.
 //!
 //! A policy is written back whole, as it was read, changed in these fields alone: what signs
-//! the account in, how many wrong passwords it allows and how many are counted on Jellyfin,
-//! and the moment it was locked on Emby. None of it switches an account on.
+//! the account in, how many wrong passwords it allows and how many are counted, the moment it was
+//! locked on Emby, and whether it is switched off. One alone switches an account on, and that is one
+//! this service switched off itself a moment before: [`switched`].
 
 use serde_json::Value;
 
@@ -50,6 +51,26 @@ fn provider(policy: &Value) -> Option<&str> {
 
 fn number(policy: &Value, field: &str) -> Option<i64> {
     policy.get(field).and_then(Value::as_i64)
+}
+
+/// `policy` with the account switched `off`, which has Emby end every session of it, or on again.
+///
+/// A lock for wrong passwords goes as it is switched on, and here alone: whoever holds the account's
+/// invitation has just chosen the password that opens it. Anywhere else to lift one would let
+/// whoever guesses go on.
+pub(crate) fn switched(policy: Value, off: bool) -> Value {
+    if off {
+        with(policy, [(DISABLED, true.into())])
+    } else {
+        with(
+            policy,
+            [
+                (DISABLED, false.into()),
+                (LOCKED_AT, 0.into()),
+                (COUNTED, 0.into()),
+            ],
+        )
+    }
 }
 
 impl Dialect {

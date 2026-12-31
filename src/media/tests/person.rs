@@ -125,14 +125,11 @@ async fn only_a_refused_password_reads_as_one_that_does_not_open_the_account() {
     assert_eq!(away.sign_out(session()).await, Err(Not::Answered));
 }
 
-/// A server on which `known` has two sessions and somebody else one, whose policy is `policy`,
-/// and every policy it was given.
+/// A server whose policy of `known` is `policy`, and every policy it was given.
 fn watched(policy: Value) -> (MediaServer, Arc<Mutex<Vec<Value>>>) {
-    let sessions = json!([{"UserId": "KNO-WN"}, {"UserId": "other"}, {"UserId": "known"}, {}]);
     let written = Arc::new(Mutex::new(Vec::new()));
     let taken = written.clone();
     let app = Router::new()
-        .route("/Sessions", get(|| async move { Json(sessions) }))
         .route(
             "/Users/{id}",
             get(|| async move { Json(json!({"Id": "known", "Policy": policy})) }),
@@ -151,23 +148,28 @@ fn watched(policy: Value) -> (MediaServer, Arc<Mutex<Vec<Value>>>) {
     (server, written)
 }
 
+/// Switched off nothing else of it changes. Switched on, a lock for wrong passwords goes with it.
 #[tokio::test]
-async fn the_sessions_of_one_account_are_counted_and_nobody_elses() {
-    let (mut server, _) = watched(json!({}));
-    assert_eq!(server.sessions("known").await, Ok(2));
+async fn an_account_is_switched_off_and_on_with_the_rest_of_it_as_it_was() {
+    let policy = |off: bool, at: i64, wrong: i64| {
+        json!({
+            "IsDisabled": off,
+            "LockedOutDate": at,
+            "InvalidLoginAttemptCount": wrong,
+            "EnableAllFolders": false,
+        })
+    };
+    let (mut server, written) = watched(json!({}));
     assert!(server.leaves_sessions());
+
+    let off = server.switched("known", policy(false, 7, 3), true).await;
+    let on = server.switched("known", policy(true, 7, 3), false).await;
+
+    assert_eq!((off, on), (Ok(()), Ok(())));
+    let given = written.lock().map(|one| one.clone()).unwrap_or_default();
+    assert_eq!(given, [policy(true, 7, 3), policy(false, 0, 0)]);
     server.dialect = Dialect::Jellyfin;
     assert!(!server.leaves_sessions());
-
-    for (status, answer, not) in [
-        (StatusCode::OK, json!({}), Not::Given),
-        (StatusCode::NOT_FOUND, json!([]), Not::Given),
-        (StatusCode::UNAUTHORIZED, json!([]), Not::Keyed),
-    ] {
-        let app = Router::new().fallback(move || async move { (status, Json(answer)) });
-        let server = jellyfin(answering(app));
-        assert_eq!(server.sessions("known").await, Err(not));
-    }
 }
 
 #[tokio::test]

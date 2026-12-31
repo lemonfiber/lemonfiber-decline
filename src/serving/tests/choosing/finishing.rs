@@ -4,14 +4,18 @@ use std::net::SocketAddr;
 
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
-use lemonfiber_ports::service::{ActedOn, Claiming, Declining as _};
+use lemonfiber_ports::service::{
+    ActedOn, Claiming, Declining as _, LockStanding, LockUntold, LockedOut,
+};
 use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::super::locking::OWN;
 use super::super::{now, NOWHERE};
 use super::{with, Invited, Odd, INTERIM, MINE, OURS, SECRET, SET, SHUT, UNCHANGED, UNSURE};
+use crate::claiming::Recording as _;
 use crate::formats::decline::{File, Table, TokenHash, LEAST};
+use crate::formats::ending::{Ending, Endings};
 use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::{Declining, Waiting};
@@ -434,17 +438,17 @@ async fn a_hold_that_is_over_is_lifted_while_another_record_cannot_be_written() 
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(OWN));
 }
 
-/// On Emby a session from before can go on being listed. The password is set all the same, and
-/// whoever chose it is told that a device may still be signed in.
+/// The accounts told over `locks`, or nothing where the server lifts its own.
+async fn told(ana: &Invited) -> Option<Vec<LockedOut>> {
+    ana.contract().locks().await.ok().map(|told| told.locks)
+}
+
+/// On Emby a session from before can outlive the new password where the account cannot be switched
+/// off. The password is set all the same, and whoever chose it is told that a device may still be
+/// signed in.
 #[tokio::test]
-async fn a_session_that_goes_on_being_listed_is_said_to_whoever_chose() {
-    let ana = Invited::new("not-alone");
-    with(&ana.house, |house| {
-        house.policy = json!({"IsAdministrator": false, "IsDisabled": false, "LockedOutDate": 0});
-        house.odd = Odd::StaysIn;
-    });
-    let server = ActsOn::at(Dialect::Emby, ana.service.settings.jellyfin.to_string());
-    ana.config.write(File::Server, &server.written());
+async fn a_session_that_may_go_on_is_said_to_whoever_chose() {
+    let ana = Invited::new("not-alone").on_emby(Odd::RefusesWrites);
 
     let said = ana.chooses(&MINE).await;
 
@@ -453,6 +457,104 @@ async fn a_session_that_goes_on_being_listed_is_said_to_whoever_chose() {
     let claims = ana.claims();
     let claim = claims.of(&TokenHash::of(SECRET));
     assert_eq!(claim.map(|claim| claim.finished), Some(true));
+    assert_eq!(told(&ana).await, None);
+}
+
+/// Everything goes well: the account is on, and nothing is left to tell.
+#[tokio::test]
+async fn an_account_that_is_on_again_is_told_nobody() {
+    let ana = Invited::new("off-and-on").on_emby(Odd::Nothing);
+
+    assert!(ana.chooses(&MINE).await.contains(SET));
+
+    assert_eq!(ana.policy("IsDisabled"), json!(false));
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(told(&ana).await, None);
+}
+
+/// An account that is off stays off, whoever looks at it, and is told until it is on again: also by
+/// a service that was started anew.
+#[tokio::test]
+async fn an_account_left_off_stays_off_and_is_told_until_somebody_switches_it_on() {
+    let ana = Invited::new("left-off").on_emby(Odd::StaysOff);
+
+    let said = ana.chooses(&MINE).await;
+
+    assert!(
+        said.contains(SET) && said.contains("switched off right now"),
+        "{said}"
+    );
+    assert!(!said.contains("Sign in now"));
+    with(&ana.house, |house| house.odd = Odd::Nothing);
+    for _ in 0..2 {
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+        assert_eq!(ana.policy("IsDisabled"), json!(true));
+        let told = told(&ana).await.unwrap_or_default();
+        let whose: Vec<_> = told
+            .iter()
+            .map(|one| (one.account.as_str(), one.name.as_deref()))
+            .collect();
+        assert_eq!(whose, [("known", Some("ana"))]);
+        assert!(told.iter().all(|one| matches!(
+            one.standing,
+            LockStanding::NotTold {
+                why: LockUntold::Unrecorded
+            }
+        )));
+    }
+
+    with(&ana.house, |house| {
+        if let Some(policy) = house.policy.as_object_mut() {
+            policy.insert("IsDisabled".to_owned(), json!(false));
+        }
+    });
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+    assert_eq!(told(&ana).await, None);
+}
+
+/// The service stopped right after it wrote the account down. Whether it had switched it off by
+/// then is read from the account: one that is on is off the record, and one that is off is told.
+#[tokio::test]
+async fn what_was_cut_off_is_judged_by_how_the_account_reads() {
+    for off in [false, true] {
+        let ana = Invited::new(&format!("cut-off-{off}")).on_emby(Odd::Nothing);
+        with(&ana.house, |house| {
+            if let Some(policy) = house.policy.as_object_mut() {
+                policy.insert("IsDisabled".to_owned(), json!(off));
+            }
+        });
+        let ending = Ending {
+            account: "known".to_owned(),
+            name: Some("ana".to_owned()),
+            at: now(),
+            left: false,
+        };
+        let endings = Endings::default().with(ending);
+        ana.config.write(File::Endings, &endings.written());
+        assert_eq!(told(&ana).await, None, "nobody has looked yet");
+
+        assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+        assert_eq!(ana.policy("IsDisabled"), json!(off));
+        assert_eq!(
+            told(&ana).await.map_or(0, |told| told.len()),
+            usize::from(off)
+        );
+    }
+}
+
+/// Where a record like that cannot be read nobody is switched off, and the next look sets it aside.
+#[tokio::test]
+async fn an_unreadable_record_of_accounts_that_are_off_switches_nobody_off() {
+    let ana = Invited::new("endings-unreadable").on_emby(Odd::Nothing);
+    ana.config.write(File::Endings, "not a record");
+    let records = crate::serving::recording::Records(&ana.config.0);
+
+    assert!(!records.switching_off("known", None).await);
+    assert!(ana.contract().locks().await.is_err());
+    assert_eq!(looked(&ana.service, now()).await, Ok(()));
+
+    assert!(records.switching_off("known", None).await);
 }
 
 /// Once a password may have been set, a second try that reaches no media server says that it is

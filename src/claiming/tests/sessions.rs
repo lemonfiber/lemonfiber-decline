@@ -2,12 +2,17 @@
 
 use std::time::Duration;
 
-use super::{put, Change, Chosen, Claims, House, Not, CHOSEN};
+use super::{finished, put, Chosen, Claims, House, Switch, CHOSEN};
 
-/// A server that lists each of `open` sessions in turn, and none after them.
-fn listing(open: &[Result<usize, Not>]) -> House {
-    let house = House::invited();
-    put(&house.open, Some(open.iter().rev().copied().collect()));
+/// A server a session from before outlives a new password at, where each of `switches` in turn is
+/// what switching the account comes to.
+fn leaving(switches: &[Switch]) -> House {
+    let house = House {
+        leaves: true,
+        ..House::invited()
+    };
+    put(&house.open, 2);
+    put(&house.switches, switches.iter().rev().copied().collect());
     house
 }
 
@@ -24,137 +29,156 @@ async fn after(house: &House) -> (Chosen, Vec<String>) {
     (came, after)
 }
 
-const LOOKED: &str = "looked at 8c7a";
-const AGAIN: [&str; 4] = ["let in 8c7a", "signed in", "changed", "signed out"];
-const NOTHING: [&str; 2] = [LOOKED, LOOKED];
-
-/// Every step of `steps`, one after the other.
-fn whole(steps: &[&[&str]]) -> Vec<String> {
-    steps.concat().into_iter().map(str::to_owned).collect()
+/// How many sessions from before are open at `house`, and whether the account is off.
+fn left(house: &House) -> (Option<usize>, Option<bool>) {
+    (
+        house.open.lock().map(|open| *open).ok(),
+        house.off.lock().map(|off| *off).ok(),
+    )
 }
 
-fn times(happened: &[String], what: &str) -> usize {
-    happened.iter().filter(|one| *one == what).count()
-}
+const NOTED: &str = "noted 8c7a ana";
+const OFF: &str = "switched 8c7a off";
+const ON: &str = "switched 8c7a on";
+const OVER: &str = "noted 8c7a on";
 
 #[tokio::test(start_paused = true)]
 async fn a_server_that_ends_every_session_is_asked_nothing() {
     assert_eq!(after(&House::invited()).await, (Chosen::Claimed, vec![]));
 }
 
-/// The list names one person for each device, so nothing on it is no proof: the password is set
-/// once more all the same.
+/// The account goes off and on again once, each written down first and read back, and every session
+/// from before is over with it.
 #[tokio::test(start_paused = true)]
-async fn a_session_no_look_finds_is_ended_by_the_second_password() {
-    let house = listing(&[]);
-    put(&house.hidden, 2);
+async fn an_account_goes_off_and_on_once_to_end_every_session_from_before() {
+    let house = leaving(&[]);
 
     let (came, happened) = after(&house).await;
 
     assert_eq!(came, Chosen::Claimed);
-    assert_eq!(happened, whole(&[&NOTHING, &AGAIN, &NOTHING]));
-    assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(0));
+    assert_eq!(happened, [NOTED, OFF, ON, OVER]);
+    assert_eq!(left(&house), (Some(0), Some(false)));
 }
 
-/// A session at either look has the password set again, and the last one always comes after two
-/// looks that found nothing.
+/// A sign-in with the password from before that is under way as the new one is set may take a while
+/// on a slow machine. At least a second lies between the two.
 #[tokio::test(start_paused = true)]
-async fn the_password_is_set_again_until_nothing_is_listed_before_and_after_it() {
-    let once: &[&str] = &[LOOKED];
-    for (open, steps) in [
-        (&[Ok(1)][..], &[once, &AGAIN][..]),
-        (&[Ok(0), Ok(2)], &[&NOTHING, &AGAIN]),
-        (
-            &[Ok(0), Ok(0), Ok(0), Ok(1)],
-            &[&NOTHING, &AGAIN, &NOTHING, &AGAIN],
-        ),
-    ] {
-        let (came, happened) = after(&listing(open)).await;
+async fn a_second_and_more_lies_between_the_new_password_and_switching_off() {
+    let house = leaving(&[]);
+    let began = tokio::time::Instant::now();
 
-        assert_eq!(came, Chosen::Claimed);
-        let last: [&[&str]; 3] = [&NOTHING, &AGAIN, &NOTHING];
-        assert_eq!(happened, whole(&[steps, &last].concat()));
+    let (came, _) = after(&house).await;
+
+    assert_eq!(came, Chosen::Claimed);
+    assert!(began.elapsed() >= Duration::from_secs(1));
+}
+
+/// Nobody would know afterwards why the account is off, so it is left on.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_could_not_be_written_down_is_not_switched_off() {
+    let house = leaving(&[]);
+    put(&house.records, 1);
+
+    let (came, _) = house.choose_one(&CHOSEN, Claims::default()).await;
+
+    assert_eq!(came, Chosen::ClaimedNotAlone);
+    assert!(!house.happened().contains(&OFF.to_owned()));
+    assert_eq!(left(&house), (Some(2), Some(false)));
+}
+
+/// An account the server would not switch off is on still, so it is off the record, and whoever
+/// chose is told that somebody may still be in.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_was_not_switched_off_is_said_not_to_be_theirs_alone() {
+    let house = leaving(&[Switch::Refused]);
+
+    let (came, happened) = after(&house).await;
+
+    assert_eq!(came, Chosen::ClaimedNotAlone);
+    assert_eq!(happened, [NOTED, OFF, OVER]);
+    assert_eq!(left(&house), (Some(2), Some(false)));
+}
+
+/// What got no answer may still come. The account stays on the record, so the next look finds out.
+#[tokio::test(start_paused = true)]
+async fn a_switch_that_got_no_answer_stays_on_the_record() {
+    let house = leaving(&[Switch::Lost]);
+
+    let (came, happened) = after(&house).await;
+
+    assert_eq!(came, Chosen::ClaimedNotAlone);
+    assert_eq!(happened, [NOTED, OFF]);
+}
+
+/// The answer is lost and the account is off: it was this service that did it, a moment before.
+#[tokio::test(start_paused = true)]
+async fn an_account_that_reads_as_off_is_switched_on_until_it_reads_as_on() {
+    for (switches, ons) in [
+        (&[Switch::Unanswered][..], 1),
+        (&[Switch::Unanswered, Switch::Unanswered][..], 1),
+        (&[Switch::Unanswered, Switch::Refused, Switch::Lost][..], 3),
+    ] {
+        let house = leaving(switches);
+
+        let (came, happened) = after(&house).await;
+
+        assert_eq!(came, Chosen::Claimed, "{happened:?}");
+        assert_eq!(happened.iter().filter(|one| *one == ON).count(), ons);
+        assert_eq!(happened.last().map(String::as_str), Some(OVER));
+        assert_eq!(left(&house), (Some(0), Some(false)));
     }
 }
 
-/// The password is theirs all the same, and they are told that somebody may still be in.
+/// The server falls silent in between, or never takes it: the account stays off and on the record,
+/// and nobody is told that they can sign in. The claim stands: the password is theirs.
 #[tokio::test(start_paused = true)]
-async fn a_session_that_will_not_end_is_given_up_on_after_ten_passwords() {
-    let (came, happened) = after(&listing(&[Ok(1); 40])).await;
-    assert_eq!(came, Chosen::ClaimedNotAlone);
-    assert_eq!(times(&happened, "changed"), 9);
+async fn an_account_that_is_not_seen_on_again_is_said_to_be_off() {
+    let mut refusing = [Switch::Refused; 20];
+    refusing[0] = Switch::Unanswered;
+    let never = leaving(&refusing);
+    let silent = leaving(&[]);
+    put(&silent.answers_for, Some(2));
+    for house in [never, silent] {
+        let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
-    let (came, happened) = after(&listing(&[Err(Not::Answered)])).await;
-    assert_eq!(
-        (came, happened),
-        (Chosen::ClaimedNotAlone, whole(&[&[LOOKED]]))
-    );
-
-    let mut refusing = listing(&[]);
-    refusing.change = Change::MadeOnce;
-    let (came, happened) = after(&refusing).await;
-    assert_eq!(came, Chosen::ClaimedNotAlone);
-    assert_eq!(times(&happened, "changed"), 9);
+        assert_eq!(came, Chosen::ClaimedOff);
+        assert_eq!(finished(&claims), Some(true));
+        assert!(!house.happened().contains(&OVER.to_owned()));
+        assert_eq!(left(&house), (Some(0), Some(true)));
+    }
 }
 
-/// Whoever locks the account meanwhile keeps the password from being set again, and that counts
-/// as none.
+/// Somebody switched it off before this service could, so it is not switched on.
 #[tokio::test(start_paused = true)]
-async fn an_account_nobody_gets_in_to_is_not_said_to_be_theirs_alone() {
-    let mut house = listing(&[]);
-    house.change = Change::MadeThenShut;
+async fn an_account_somebody_else_switched_off_is_left_as_it_is() {
+    let house = leaving(&[]);
+    let came = house.choose_one(&CHOSEN, Claims::default());
+    let switching = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        put(&house.off, true);
+    };
 
-    let (came, happened) = after(&house).await;
+    let ((came, _), ()) = tokio::join!(came, switching);
 
     assert_eq!(came, Chosen::ClaimedNotAlone);
-    assert_eq!(times(&happened, "let in 8c7a"), 9);
-    assert_eq!(times(&happened, "changed"), 0);
-}
-
-/// Whoever chose waits for what is said, so no other password is begun once that has taken long.
-#[tokio::test(start_paused = true)]
-async fn a_slow_server_that_lists_somebody_is_given_up_on_sooner() {
-    let mut house = listing(&[Ok(1); 40]);
-    house.slow = Duration::from_secs(10);
-
-    let (came, happened) = after(&house).await;
-
-    assert_eq!(came, Chosen::ClaimedNotAlone);
-    assert_eq!(times(&happened, "changed"), 5);
+    assert!(!house.happened().contains(&ON.to_owned()));
+    assert_eq!(left(&house).1, Some(true));
 }
 
 /// Somebody's wrong passwords keep it from being certain, so a session let through as the password
 /// changed is still open. The same password tried again proves itself and ends it.
 #[tokio::test(start_paused = true)]
 async fn a_session_a_try_nobody_was_certain_of_left_open_is_ended_by_the_next() {
-    let mut house = listing(&[]);
-    put(&house.hidden, 2);
+    let mut house = leaving(&[]);
     house.besieged = true;
     let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
     assert_eq!(came, Chosen::Unsure { said_yes: true });
-    assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(1));
+    assert_eq!(left(&house), (Some(2), Some(false)));
 
     house.besieged = false;
     let (came, claims) = house.choose_one(&CHOSEN, claims).await;
 
     assert_eq!(came, Chosen::Claimed);
-    assert_eq!(super::finished(&claims), Some(true));
-    assert_eq!(house.hidden.lock().map(|left| *left).ok(), Some(0));
-}
-
-/// The claim holds the lock on what is recorded, so nobody else would end a code of somebody
-/// else's that is used meanwhile.
-#[tokio::test(start_paused = true)]
-async fn the_others_are_looked_after_before_every_look_and_every_password() {
-    let house = listing(&[Ok(1); 40]);
-
-    let (came, happened) = after(&house).await;
-
-    assert_eq!(came, Chosen::ClaimedNotAlone);
-    let passwords = times(&happened, "changed");
-    let proofs = 2;
-    assert_eq!(
-        house.others.lock().map(|times| *times).ok(),
-        Some(proofs + passwords)
-    );
+    assert_eq!(finished(&claims), Some(true));
+    assert_eq!(left(&house), (Some(0), Some(false)));
 }

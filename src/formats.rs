@@ -4,6 +4,7 @@
 
 pub(crate) mod claim;
 pub mod decline;
+pub(crate) mod ending;
 
 pub(crate) mod lock;
 mod pins;

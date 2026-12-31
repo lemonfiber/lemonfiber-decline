@@ -22,14 +22,23 @@ fn letters(first: char, last: char) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
     Made,
-    MadeOnce,
-    MadeThenShut,
     MadeUnanswered,
     Refused,
     /// It is not made, and no answer comes.
     Lost,
     RefusedThenGone,
     Garbled,
+}
+
+/// What comes of switching the account off or on.
+#[derive(Clone, Copy, PartialEq)]
+enum Switch {
+    /// It is not done, and that is said.
+    Refused,
+    /// It is not done, and no answer comes.
+    Lost,
+    /// It is done, and no answer comes.
+    Unanswered,
 }
 
 /// A media server holding one account, and a record of claims, both writing down in one list
@@ -41,11 +50,17 @@ struct House {
     password: Mutex<String>,
     gone: Mutex<bool>,
     records: Mutex<usize>,
-    /// How many sessions each look finds from the last on, nothing where the server ends every
-    /// one itself.
-    open: Mutex<Option<Vec<Result<usize, Not>>>>,
-    /// How many passwords a session outlives that no look finds.
-    hidden: Mutex<usize>,
+    /// Whether a session from before outlives a new password, and ends with the account alone.
+    leaves: bool,
+    /// How many sessions from before are open.
+    open: Mutex<usize>,
+    /// What each switching of the account comes to, from the last on, and `Ok` after them.
+    switches: Mutex<Vec<Switch>>,
+    /// Whether the account is switched off.
+    off: Mutex<bool>,
+    /// How many times the account can be read until the server answers no more, none where it goes
+    /// on.
+    answers_for: Mutex<Option<usize>>,
     /// How many times a quiet device puts the old password back right after it changed.
     undone: Mutex<usize>,
     /// The sign-in before which one does so late, counted from the first.
@@ -83,8 +98,11 @@ impl House {
             password: Mutex::new(String::clone(&INTERIM)),
             gone: Mutex::new(false),
             records: Mutex::new(usize::MAX),
-            open: Mutex::new(None),
-            hidden: Mutex::new(0),
+            leaves: false,
+            open: Mutex::new(0),
+            switches: Mutex::new(Vec::new()),
+            off: Mutex::new(false),
+            answers_for: Mutex::new(None),
             undone: Mutex::new(0),
             late: Mutex::new(0),
             patience: Mutex::new(usize::MAX),
@@ -168,6 +186,12 @@ impl Server for House {
     }
 
     async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
+        if let Ok(mut left) = self.answers_for.lock() {
+            if *left == Some(0) {
+                return Err(Silent);
+            }
+            *left = left.map(|left| left - 1);
+        }
         let mut left = self.opens_for.lock().map_err(|_| Silent)?;
         let shut = *left == 0;
         *left = left.saturating_sub(1);
@@ -176,6 +200,7 @@ impl Server for House {
             if shut {
                 account.signed_in_by = By::Nobody;
             }
+            account.disabled |= self.off.lock().is_ok_and(|off| *off);
         }
         read
     }
@@ -228,14 +253,8 @@ impl Person for House {
 
     async fn choose(&self, _signed: &SignedIn, _current: &str, chosen: &str) -> Result<(), Not> {
         self.note("changed");
-        let first = self.password() == *INTERIM;
-        if let Ok(mut hidden) = self.hidden.lock() {
-            *hidden = hidden.saturating_sub(1);
-        }
         match self.change {
-            Change::Made | Change::MadeOnce | Change::MadeThenShut | Change::MadeUnanswered => {
-                put(&self.password, chosen.to_owned());
-            }
+            Change::Made | Change::MadeUnanswered => put(&self.password, chosen.to_owned()),
             Change::RefusedThenGone => put(&self.gone, true),
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
             Change::Refused | Change::Lost => {}
@@ -246,17 +265,10 @@ impl Person for House {
             }
             *undone = undone.saturating_sub(1);
         }
-        let made = match self.change {
-            Change::Made | Change::MadeThenShut => true,
-            Change::MadeOnce => first,
-            _ => false,
-        };
-        if made {
-            Ok(())
-        } else if self.change == Change::Refused {
-            Err(Not::Given)
-        } else {
-            Err(Not::Answered)
+        match self.change {
+            Change::Made => Ok(()),
+            Change::Refused => Err(Not::Given),
+            _ => Err(Not::Answered),
         }
     }
 
@@ -266,13 +278,24 @@ impl Person for House {
     }
 
     fn leaves_sessions(&self) -> bool {
-        self.open.lock().is_ok_and(|open| open.is_some())
+        self.leaves
     }
 
-    async fn sessions(&self, account: &str) -> Result<usize, Not> {
-        self.note(&format!("looked at {account}"));
-        let mut open = self.open.lock().map_err(|_| Not::Answered)?;
-        open.as_mut().and_then(Vec::pop).unwrap_or(Ok(0))
+    async fn switched(&self, account: &str, _policy: Value, off: bool) -> Result<(), Not> {
+        let word = if off { "off" } else { "on" };
+        self.note(&format!("switched {account} {word}"));
+        let came = self.switches.lock().ok().and_then(|mut came| came.pop());
+        if matches!(came, None | Some(Switch::Unanswered)) {
+            put(&self.off, off);
+            if off {
+                put(&self.open, 0);
+            }
+        }
+        match came {
+            None => Ok(()),
+            Some(Switch::Refused) => Err(Not::Given),
+            Some(Switch::Lost | Switch::Unanswered) => Err(Not::Answered),
+        }
     }
 
     async fn let_in(&self, account: &str) -> Result<(), Not> {
@@ -300,11 +323,22 @@ impl Recording for House {
             Some(claim) if claim.finished => "recorded finished",
             Some(_) => "recorded begun",
         });
-        let finished = claims.made.last().is_some_and(|claim| claim.finished);
-        if finished && self.change == Change::MadeThenShut {
-            put(&self.gone, true);
-        }
         true
+    }
+
+    async fn switching_off(&self, account: &str, name: Option<&str>) -> bool {
+        let Ok(left) = self.records.lock().map(|left| *left) else {
+            return false;
+        };
+        if left == 0 {
+            return false;
+        }
+        self.note(&format!("noted {account} {}", name.unwrap_or_default()));
+        true
+    }
+
+    async fn switched_on(&self, account: &str) {
+        self.note(&format!("noted {account} on"));
     }
 }
 
