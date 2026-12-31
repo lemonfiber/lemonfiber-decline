@@ -205,6 +205,7 @@ impl Declining for Holding {
                 return Err(Failure::Unsupported {
                     service: SERVICE.to_owned(),
                     detail: "the media server lifts its own locks".to_owned(),
+                    behind: None,
                 })
             }
             Some((Dialect::Jellyfin, _)) => {}

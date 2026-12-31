@@ -231,6 +231,7 @@ fn invitation(secret: &str, code: bool) -> Invitation {
         lapses: 9_000,
         sealed: Some("sealed".to_owned()),
         code,
+        keep: false,
     }
 }
 

@@ -220,6 +220,7 @@ fn table(issued: u64, lapses: u64, code: bool, sealed: Option<String>) -> Table 
         lapses,
         sealed,
         code,
+        keep: false,
     };
     Table::of(LEAST, vec![invitation])
 }
