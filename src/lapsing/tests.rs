@@ -1,11 +1,11 @@
 use std::sync::Mutex;
 
 use crate::formats::decline::{
-    Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+    Invitation, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{swept, Taken, Taking};
+use super::{Taken, Taking, swept};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::waiting::{Ended, Own, Wait, Waiting};
 use crate::locking::Not;
@@ -61,26 +61,26 @@ impl Server for Fake {
         true
     }
 
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(self.account.clone())
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
-        self.claimed
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Not>> {
+        std::future::ready(self.claimed)
     }
 
-    async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
+    fn disable(&self, id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut written) = self.written.lock() {
             written.push(format!("disable {id}"));
         }
-        self.writing.clone()
+        std::future::ready(self.writing.clone())
     }
 
-    async fn remove(&self, id: &str) -> Result<(), Silent> {
+    fn remove(&self, id: &str) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut written) = self.written.lock() {
             written.push(format!("remove {id}"));
         }
-        self.writing.clone()
+        std::future::ready(self.writing.clone())
     }
 }
 
@@ -190,8 +190,8 @@ async fn an_open_invitation_is_left_to_stand() {
     )
     .await;
 
-    assert!(lapses.lapses.is_empty());
-    assert!(server.written().is_empty());
+    assert_eq!(lapses.lapses, [] as [crate::formats::decline::Lapse; 0]);
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -202,7 +202,7 @@ async fn an_administrator_is_never_removed_or_switched_off() {
         outcome(&server).await,
         Some(Outcome::Left(Left::Administrator))
     );
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -210,7 +210,7 @@ async fn an_account_another_provider_signs_in_is_left_as_claimed() {
     let server = Fake::with(|account| account.signed_in_by = By::Another);
 
     assert_eq!(outcome(&server).await, Some(Outcome::Left(Left::Claimed)));
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -219,7 +219,7 @@ async fn an_account_whose_password_moved_since_the_issue_time_is_left_as_claimed
     server.claimed = Ok(true);
 
     assert_eq!(outcome(&server).await, Some(Outcome::Left(Left::Claimed)));
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -235,7 +235,7 @@ async fn an_account_already_switched_off_is_left_as_it_is() {
     let server = Fake::with(|account| account.disabled = true);
 
     assert_eq!(outcome(&server).await, Some(Outcome::Left(Left::Disabled)));
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -243,7 +243,7 @@ async fn an_account_the_server_answers_for_under_another_id_is_untouched_and_ask
     let server = Fake::with(|account| account.id = Some("somebody-else".to_owned()));
 
     assert_eq!(outcome(&server).await, None);
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -251,7 +251,7 @@ async fn an_account_the_server_answers_for_with_no_id_is_untouched_and_asked_aga
     let server = Fake::with(|account| account.id = None);
 
     assert_eq!(outcome(&server).await, None);
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -282,7 +282,7 @@ async fn an_account_offered_again_since_the_table_was_read_is_left_as_it_is() {
             lapses.of(&TokenHash::of("token")).map(|one| one.outcome),
             Some(Outcome::Left(Left::Reoffered))
         );
-        assert!(server.written().is_empty());
+        assert_eq!(server.written(), [] as [String; 0]);
     }
 }
 
@@ -300,8 +300,8 @@ async fn a_table_that_cannot_be_read_again_acts_on_nothing_and_is_tried_again() 
     )
     .await;
 
-    assert!(lapses.lapses.is_empty());
-    assert!(server.written().is_empty());
+    assert_eq!(lapses.lapses, [] as [crate::formats::decline::Lapse; 0]);
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -363,7 +363,7 @@ async fn an_account_the_server_no_longer_holds_is_recorded_as_gone() {
     server.account = Ok(None);
 
     assert_eq!(outcome(&server).await, Some(Outcome::Left(Left::Gone)));
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -390,7 +390,7 @@ async fn a_declined_invitation_or_one_already_taken_back_is_not_taken_back() {
         let after = pass(3_000, &table(), &refusals, lapses, &server, Some(table())).await;
 
         assert_eq!(after.lapses.len(), held);
-        assert!(server.written().is_empty());
+        assert_eq!(server.written(), [] as [String; 0]);
     }
 }
 
@@ -402,7 +402,7 @@ async fn an_account_somebody_claimed_is_left_as_claimed_even_where_it_is_switche
     let outcome = outcome(&server).await;
 
     assert_eq!(outcome, Some(Outcome::Left(Left::Claimed)));
-    assert!(server.written().is_empty());
+    assert_eq!(server.written(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -496,6 +496,6 @@ async fn an_account_taken_up_with_its_invitation_is_left_as_it_is() {
             lapses.of(&token).map(|lapse| lapse.outcome),
             Some(Outcome::Left(Left::Claimed))
         );
-        assert!(server.written().is_empty());
+        assert_eq!(server.written(), [] as [String; 0]);
     }
 }

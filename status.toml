@@ -13,6 +13,8 @@
 # as `declined` and a removal at the window's close as `expired`, are the core's.
 
 requirement = [
+  { id = "ARCH-R964", state = "done", evidence = ["deny.toml", "src/tests/lunarlight_pin.rs::lunarlight_is_taken_at_one_full_commit_and_by_nothing_else", "src/tests/lunarlight_pin.rs::this_service_takes_lunarlight_at_one_full_commit_or_not_at_all"] },
+  { id = "ARCH-R974", state = "done", evidence = ["Cargo.toml", "rust-toolchain.toml", ".github/workflows/build.yml"] },
   { id = "ARCH-R988", state = "done", evidence = ["tests/conformance.rs::every_case_the_manifest_declares_passes_the_judge_the_core_reads_recordings_with", "tests/conformance.rs::the_adapter_says_it_speaks_each_contract_exactly_as_the_manifest_names_it"] },
   { id = "ARCH-R1031", state = "done", evidence = ["src/holding.rs", "src/claiming.rs", "conformance/invite.decline@1/claim-answers.json", "conformance/invite.decline@1/claims-answers.json", "src/serving/tests/choosing.rs::the_app_claims_over_the_contract_under_the_same_rules", "src/claiming/tests.rs"] },
   { id = "ARCH-R1032", state = "done", evidence = ["src/serving/choosing.rs", "src/serving/tests/choosing.rs::an_invitation_whose_secret_opens_no_password_is_not_open"] },

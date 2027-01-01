@@ -1,4 +1,4 @@
-use super::{Declining, Ended, Own, Wait, Waiting, KEPT_FOR};
+use super::{Declining, Ended, KEPT_FOR, Own, Wait, Waiting};
 use crate::formats::TokenHash;
 
 fn wait(secret: &str, account: &str, ended: Option<u64>) -> Wait {
@@ -45,7 +45,10 @@ fn the_use_of_a_code_is_noted_once_and_outlives_the_waiting() {
 
     assert_eq!(used.pruned(100 + KEPT_FOR).used.len(), 1);
     assert_eq!(over.clone().pruned(99 + KEPT_FOR).used.len(), 1);
-    assert!(over.pruned(100 + KEPT_FOR).used.is_empty());
+    assert_eq!(
+        over.pruned(100 + KEPT_FOR).used,
+        [] as [crate::formats::waiting::Used; 0]
+    );
 }
 
 #[test]
@@ -70,7 +73,7 @@ fn a_code_nobody_used_is_not_noted_as_used() {
     }
     let waiting = Waiting::default().with(ended);
 
-    assert!(waiting.used.is_empty());
+    assert_eq!(waiting.used, [] as [crate::formats::waiting::Used; 0]);
     assert!(waiting.explains("known") && waiting.ended("known").is_some());
 }
 
@@ -87,5 +90,8 @@ fn a_decline_is_noted_once_until_it_is_finished() {
         .declining(declining);
 
     assert_eq!(noted.declining.len(), 1);
-    assert!(noted.declined(&token).declining.is_empty());
+    assert_eq!(
+        noted.declined(&token).declining,
+        [] as [crate::formats::waiting::Declining; 0]
+    );
 }

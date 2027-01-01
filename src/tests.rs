@@ -1,3 +1,5 @@
+mod lunarlight_pin;
+
 fn declared() -> Option<toml::Table> {
     let manifest = include_str!("../plugin.toml").parse::<toml::Table>().ok()?;
     manifest

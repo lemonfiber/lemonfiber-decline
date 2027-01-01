@@ -25,7 +25,7 @@ use crate::formats::decline::{Invitation, Lapse, Lapses, Left, Outcome, Refusals
 
 use crate::formats::waiting::Waiting;
 use crate::locking::Not;
-use crate::media::{normalised, Account, By, Server};
+use crate::media::{Account, By, Server, normalised};
 
 /// How long past its window an account somebody was in is left as it is while the server does
 /// not answer whether it was claimed, in seconds.

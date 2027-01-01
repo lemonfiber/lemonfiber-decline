@@ -1,9 +1,9 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{unanswered, ALLOWED, ANY_NUMBER, COUNTED, DISABLED, LOCKED_AT, PROVIDER};
+use super::{ALLOWED, ANY_NUMBER, COUNTED, DISABLED, LOCKED_AT, PROVIDER, unanswered};
+use crate::formats::TokenHash;
 use crate::formats::server::Dialect::{Emby, Jellyfin};
 use crate::formats::waiting::{Own, Wait};
-use crate::formats::TokenHash;
 use crate::locking::NOBODY;
 
 const OWN: &str = "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider";

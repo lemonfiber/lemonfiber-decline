@@ -12,7 +12,7 @@
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::Invitation;
 use crate::locking::Not;
-use crate::media::{normalised, By, Server};
+use crate::media::{By, Server, normalised};
 
 /// Somebody signed in to their own account.
 pub(crate) struct SignedIn {

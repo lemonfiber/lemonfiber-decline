@@ -2,18 +2,18 @@
 
 use std::sync::Arc;
 
-use lemonfiber_ports::sealing::{open, Bound};
+use lemonfiber_ports::sealing::{Bound, open};
 
 use super::looking::sought;
 use super::recording::Records;
-use super::{media_server, now, Service};
-use crate::claiming::{chosen, too_short, Chosen};
+use super::{Service, media_server, now};
+use crate::claiming::{Chosen, chosen, too_short};
 use crate::formats::claim::ChosenAt;
 use crate::formats::decline::{Invitation, Table};
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Locking as _, Short};
-use crate::media::{normalised, MediaServer};
-use crate::policy::{with, ALLOWED};
+use crate::media::{MediaServer, normalised};
+use crate::policy::{ALLOWED, with};
 
 /// The invitation the secret of `token` opens at `at`, or what somebody who holds that secret
 /// is told instead. The media server is not asked. A record of refusals or lapses that cannot

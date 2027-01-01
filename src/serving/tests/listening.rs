@@ -3,15 +3,15 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::ConnectInfo;
 use axum::routing::get;
-use axum::Router;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use super::super::listening::{answering, Bounds};
+use super::super::listening::{Bounds, answering};
 
 const ASKED: &[u8] = b"GET / HTTP/1.1\r\nHost: house\r\nConnection: close\r\n\r\n";
 

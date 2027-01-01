@@ -2,9 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::Unreadable;
 use super::decline::File;
 use super::shape::{formatted, read, written};
-use super::Unreadable;
 
 /// The shape of [`ActsOn`] this build reads and writes.
 const FORMAT: u32 = 1;

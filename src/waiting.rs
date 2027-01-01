@@ -11,14 +11,14 @@
 
 use serde_json::Value;
 
+use crate::formats::TokenHash;
 use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::Locks;
 use crate::formats::server::Dialect;
 use crate::formats::waiting::{Ended, Own, Wait, Waiting};
-use crate::formats::TokenHash;
 use crate::locking::{Locking, Not, Short};
-use crate::media::{normalised, Account, By, Server};
+use crate::media::{Account, By, Server, normalised};
 
 /// What is on record of the invitations and the accounts they were made for.
 pub(crate) struct Known<'a> {
@@ -282,10 +282,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             return Ok(());
         };
         if !wait.opened {
-            if let Some(policy) = self.dialect.widened(&account.policy) {
-                if !self.write(&wait.account, policy).await? {
-                    return Ok(());
-                }
+            if let Some(policy) = self.dialect.widened(&account.policy)
+                && !self.write(&wait.account, policy).await?
+            {
+                return Ok(());
             }
             wait.opened = true;
             self.noted(self.waiting.clone().with(wait.clone())).await?;
@@ -316,10 +316,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
         let account = self.read(&wait.account).await?;
         let shut = account.filter(|one| self.dialect.is_shut(&one.policy));
         let opened = shut.and_then(|one| self.dialect.opened(&one.policy, provider.as_deref()));
-        if let Some(policy) = opened {
-            if !self.write(&wait.account, policy).await? {
-                return Ok(());
-            }
+        if let Some(policy) = opened
+            && !self.write(&wait.account, policy).await?
+        {
+            return Ok(());
         }
         wait.own = Own::Set;
         wait.ended = None;
@@ -382,10 +382,10 @@ impl<S: Locking + Server, N: Noting> Pass<'_, S, N> {
             let within = limited.as_ref().unwrap_or(&account.policy);
             let opened =
                 provider.and_then(|ended| self.dialect.opened(within, ended.provider.as_deref()));
-            if let Some(policy) = opened.or(limited) {
-                if !self.write(&wait.account, policy).await? {
-                    return Ok(());
-                }
+            if let Some(policy) = opened.or(limited)
+                && !self.write(&wait.account, policy).await?
+            {
+                return Ok(());
             }
         }
         self.noted(self.waiting.clone().without(&wait.token)).await

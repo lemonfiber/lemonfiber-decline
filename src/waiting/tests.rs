@@ -1,17 +1,17 @@
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{passed, Known, Noting};
+use super::{Known, Noting, passed};
+use crate::formats::TokenHash;
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::{
-    Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, LEAST,
+    Invitation, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table,
 };
 use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Waiting;
-use crate::formats::TokenHash;
-use crate::locking::{Entry, Locking, Not, Short, NOBODY};
+use crate::locking::{Entry, Locking, NOBODY, Not, Short};
 use crate::media::{Account, By, Server, Silent};
 use crate::policy::{ALLOWED, ANY_NUMBER, DISABLED, PROVIDER};
 
@@ -81,10 +81,10 @@ impl House {
     }
 
     fn set(&self, field: &str, value: Value) {
-        if let Ok(mut policy) = self.policy.lock() {
-            if let Some(fields) = policy.as_mut().and_then(Value::as_object_mut) {
-                fields.insert(field.to_owned(), value);
-            }
+        if let Ok(mut policy) = self.policy.lock()
+            && let Some(fields) = policy.as_mut().and_then(Value::as_object_mut)
+        {
+            fields.insert(field.to_owned(), value);
         }
     }
 
@@ -133,14 +133,19 @@ fn answer(kept: &Mutex<Result<(), Not>>) -> Result<(), Not> {
 }
 
 impl Locking for House {
-    async fn locked_since(&self, _since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
-        Err(Not::Given)
+    fn locked_since(
+        &self,
+        _since: u64,
+    ) -> impl Future<Output = Result<Vec<Result<Entry, Option<u64>>>, Not>> {
+        std::future::ready(Err(Not::Given))
     }
 
-    async fn account_of(&self, _id: &str) -> Result<Option<Account>, Not> {
-        answer(&self.reading)?;
+    fn account_of(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Not>> {
+        if let Err(why) = answer(&self.reading) {
+            return std::future::ready(Err(why));
+        }
         let policy = self.policy.lock().ok().and_then(|one| one.clone());
-        Ok(policy.map(|policy| Account {
+        std::future::ready(Ok(policy.map(|policy| Account {
             id: Some("KNOWN".to_owned()),
             name: Some("ana".to_owned()),
             signed_in_by: policy
@@ -152,21 +157,23 @@ impl Locking for House {
             administrator: self.administrator,
             disabled: policy.get(DISABLED) == Some(&json!(true)),
             policy,
-        }))
+        })))
     }
 
-    async fn shut(&self) -> Result<Vec<Account>, Not> {
-        Err(Not::Given)
+    fn shut(&self) -> impl Future<Output = Result<Vec<Account>, Not>> {
+        std::future::ready(Err(Not::Given))
     }
 
-    async fn rewrite(&self, _id: &str, policy: Value) -> Result<(), Not> {
-        answer(&self.writing)?;
+    fn rewrite(&self, _id: &str, policy: Value) -> impl Future<Output = Result<(), Not>> {
+        if let Err(why) = answer(&self.writing) {
+            return std::future::ready(Err(why));
+        }
         let by = policy.get(PROVIDER).and_then(Value::as_str);
         let by = if by == Some(NOBODY) { "nobody" } else { "own" };
         let allowed = policy.get(ALLOWED).unwrap_or(&Value::Null);
         self.happens(format!("write {allowed} {by}"));
         put(&self.policy, Some(policy));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
@@ -175,28 +182,28 @@ impl Server for House {
         true
     }
 
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        Err(Silent)
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(Err(Silent))
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Not>> {
         if let Ok(mut asked) = self.asked.lock() {
             *asked += 1;
         }
-        self.moved
+        std::future::ready(self.moved)
     }
 
-    async fn disable(&self, _id: &str, _policy: Value) -> Result<(), Silent> {
-        Err(Silent)
+    fn disable(&self, _id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
+        std::future::ready(Err(Silent))
     }
 
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
-        Err(Silent)
+    fn remove(&self, _id: &str) -> impl Future<Output = Result<(), Silent>> {
+        std::future::ready(Err(Silent))
     }
 }
 
 impl Noting for House {
-    async fn note(&self, waiting: &Waiting) -> bool {
+    fn note(&self, waiting: &Waiting) -> impl Future<Output = bool> {
         let left = self.noting.lock().map_or(0, |mut left| {
             let now = *left;
             *left = now.saturating_sub(1);
@@ -207,7 +214,7 @@ impl Noting for House {
             let ended = if ended { " ended" } else { "" };
             self.happens(format!("note {}{ended}", waiting.kept.len()));
         }
-        left > 0
+        std::future::ready(left > 0)
     }
 }
 
@@ -294,11 +301,11 @@ async fn wrong_passwords_lock_nothing_while_the_invitation_is_open_and_do_again_
     assert_eq!(house.happened(), ["note 1", "write -1 own", "note 1"]);
 
     let (waiting, _) = house.look(&books, waiting).await;
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 
     let (waiting, _) = house.look(&books.claimed(), waiting).await;
     assert_eq!(house.happened(), ["write 5 own", "note 0"]);
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 #[tokio::test]
@@ -308,7 +315,7 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
     let (waiting, _) = house.look(&books, Waiting::default()).await;
     let _ = house.happened();
     let (waiting, _) = house.look(&books, waiting).await;
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 
     house.last_in = Some(1_400);
     let (waiting, _) = house.look(&books, waiting).await;
@@ -316,7 +323,7 @@ async fn a_code_stops_opening_the_account_once_somebody_signed_in_with_it() {
     assert_eq!(waiting.used.first().map(|used| used.at), Some(1_400));
 
     let (waiting, _) = house.look(&books, waiting).await;
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 
     let (waiting, _) = house.look(&books.claimed(), waiting).await;
     assert_eq!(house.happened(), ["write 5 own", "note 0"]);
@@ -387,7 +394,7 @@ async fn a_password_set_at_the_media_server_itself_is_no_code() {
     let (waiting, _) = house.look(&Books::offering(true), Waiting::default()).await;
 
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
-    assert!(waiting.used.is_empty());
+    assert_eq!(waiting.used, [] as [crate::formats::waiting::Used; 0]);
     let _ = house.happened();
     put(&house.reading, Err(Not::Answered));
     let (waiting, ended) = house.look(&Books::offering(true), waiting).await;
@@ -397,7 +404,7 @@ async fn a_password_set_at_the_media_server_itself_is_no_code() {
     let taken_up = Books::offering(true).lapsed(Outcome::Left(Left::Claimed));
     let (waiting, _) = house.look(&taken_up, waiting).await;
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 #[tokio::test]
@@ -501,8 +508,8 @@ async fn an_account_that_is_not_an_invited_persons_is_never_written() {
         let (waiting, ended) = house.look(&Books::offering(true), Waiting::default()).await;
 
         assert_eq!(ended, Ok(()));
-        assert!(house.happened().is_empty());
-        assert!(waiting.kept.is_empty());
+        assert_eq!(house.happened(), [] as [String; 0]);
+        assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
     }
 }
 
@@ -592,7 +599,7 @@ async fn nothing_past_its_window_begins_to_wait_while_the_lapses_cannot_be_read(
 
     let (waiting, ended) = house.look(&books, Waiting::default()).await;
     assert_eq!((ended, waiting.kept.len()), (Ok(()), 0));
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 
     books.lapses_unread = false;
     let (waiting, _) = house.look(&books, Waiting::default()).await;
@@ -654,7 +661,7 @@ async fn a_claim_cut_off_that_did_take_gives_the_account_back() {
     let (waiting, _) = house.look(&lapsed, waiting).await;
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
     assert_eq!(house.field(PROVIDER), Some(json!(OWN)));
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 /// Emby has no number of wrong passwords by account, so an invitation without a code asks it
@@ -674,7 +681,7 @@ async fn on_emby_a_code_is_ended_and_nothing_else_written() {
 
     let waiting = look(&Books::offering(true).claimed(), waiting).await;
     assert_eq!(house.field("LockedOutDate"), Some(json!(0)));
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 /// Whether the password somebody began to choose took is not known, so the code may still open
@@ -693,7 +700,7 @@ async fn a_claim_cut_off_never_leaves_a_code_working() {
         let lapsed = begun.lapsed(Outcome::Left(Left::Claimed));
         let (waiting, _) = house.look(&lapsed, waiting).await;
         assert_eq!(house.field(PROVIDER), Some(json!(NOBODY)));
-        assert!(waiting.kept.is_empty());
+        assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
     }
 }
 
@@ -707,7 +714,7 @@ async fn a_claim_cut_off_with_no_code_gives_the_number_back() {
     let (waiting, _) = house.look(&books.begun(), waiting).await;
 
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 /// A sign-in of this service itself, made for a claim that came to nothing, uses no code.
@@ -720,7 +727,7 @@ async fn a_sign_in_of_the_services_own_uses_no_code() {
 
     let ours = waiting.entered(&TokenHash::of("secret"), Some(1_400));
     let (waiting, _) = house.look(&books, ours).await;
-    assert!(waiting.used.is_empty());
+    assert_eq!(waiting.used, [] as [crate::formats::waiting::Used; 0]);
 
     house.last_in = Some(1_401);
     let (waiting, _) = house.look(&books, waiting).await;
@@ -778,7 +785,7 @@ async fn an_account_made_an_administrator_meanwhile_is_not_written() {
     house.administrator = false;
     let (waiting, _) = house.look(&Books::offering(false).claimed(), waiting).await;
     assert_eq!(house.field(ALLOWED), Some(json!(5)));
-    assert!(waiting.kept.is_empty());
+    assert_eq!(waiting.kept, [] as [crate::formats::waiting::Wait; 0]);
 }
 
 /// Whether a password took that was being chosen is asked once: the server's whole log since
@@ -808,7 +815,7 @@ async fn a_code_used_while_the_clock_was_set_back_ends() {
     let books = Books::offering(true);
     let (waiting, _) = house.look(&books, Waiting::default()).await;
     let (waiting, _) = house.look(&books, waiting).await;
-    assert!(waiting.used.is_empty());
+    assert_eq!(waiting.used, [] as [crate::formats::waiting::Used; 0]);
 
     house.last_in = Some(ISSUED - 500);
     let (waiting, _) = house.look(&books, waiting).await;

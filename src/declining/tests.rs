@@ -1,11 +1,11 @@
 use std::sync::Mutex;
 
 use crate::formats::decline::{
-    Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+    Invitation, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{declinable, standing, switched_off, On, Standing};
+use super::{On, Standing, declinable, standing, switched_off};
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
@@ -48,27 +48,27 @@ impl Fake {
 }
 
 impl Server for Fake {
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(self.account.clone())
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
-        self.claimed
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Not>> {
+        std::future::ready(self.claimed)
     }
 
     fn logs_by_account(&self) -> bool {
         self.logs
     }
 
-    async fn disable(&self, id: &str, _policy: Value) -> Result<(), Silent> {
+    fn disable(&self, id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
         if let Ok(mut disabled) = self.disabled.lock() {
             disabled.push(id.to_owned());
         }
-        self.disabling.clone()
+        std::future::ready(self.disabling.clone())
     }
 
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
-        Err(Silent)
+    fn remove(&self, _id: &str) -> impl Future<Output = Result<(), Silent>> {
+        std::future::ready(Err(Silent))
     }
 }
 
@@ -161,7 +161,7 @@ async fn an_account_answered_for_under_another_id_is_not_declined() {
     let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Silent);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
 }
 
 /// An invitation a password was chosen with, or begun to be, is used, also once its window
@@ -243,7 +243,7 @@ async fn an_account_already_disabled_is_recorded_without_writing_it_again() {
     let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Declined);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
     assert_eq!(refusals.refusals.len(), 1);
 }
 
@@ -266,8 +266,11 @@ async fn an_administrators_account_is_refused_and_left_alone() {
     let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Refused);
-    assert!(server.disabled().is_empty());
-    assert!(refusals.refusals.is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
+    assert_eq!(
+        refusals.refusals,
+        [] as [crate::formats::decline::Refusal; 0]
+    );
 }
 
 #[tokio::test]
@@ -280,7 +283,7 @@ async fn a_claimed_account_is_accepted_and_left_alone() {
     let (said, _) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Accepted);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -293,7 +296,7 @@ async fn an_account_another_provider_signs_in_is_accepted_and_left_alone() {
     let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
     assert_eq!(said, Standing::Accepted);
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
     assert_eq!(refusals, Refusals::default());
 }
 
@@ -328,7 +331,10 @@ async fn a_silent_server_declines_nothing_at_any_step() {
         let (said, refusals) = declines("token", 1_500, &Refusals::default(), &server).await;
 
         assert_eq!(said, Standing::Silent);
-        assert!(refusals.refusals.is_empty());
+        assert_eq!(
+            refusals.refusals,
+            [] as [crate::formats::decline::Refusal; 0]
+        );
     }
 }
 
@@ -343,7 +349,7 @@ async fn a_lapsed_or_unknown_token_asks_the_server_nothing() {
         (lapsed, unknown),
         (Standing::NoLongerOpen, Standing::NoLongerOpen)
     );
-    assert!(server.disabled().is_empty());
+    assert_eq!(server.disabled(), [] as [String; 0]);
 }
 
 /// Emby cannot say whose password moved, so whoever holds the link may decline all the same;

@@ -1,4 +1,4 @@
-use super::{page, Asked, Said, Wrong};
+use super::{Asked, Said, Wrong, page};
 use crate::declining::Standing;
 
 fn asked(wrong: Option<Wrong>, encrypted: bool) -> String {
@@ -59,7 +59,7 @@ fn every_page_reads_well_to_a_screen_reader() {
         assert_eq!(shown.matches("<h1>").count(), 1);
         let after = shown.split("<h1>").nth(1).unwrap_or_default();
         let heading = after.split("</h1>").next().unwrap_or_default();
-        assert!(!heading.is_empty());
+        assert_ne!(heading, "");
         assert!(shown.contains(&format!("<title>{heading} - Your invitation</title>")));
         assert!(shown.contains("<html lang=\"en\">") && shown.contains("<main>"));
         assert!(!shown.contains("user-scalable") && !shown.contains("maximum-scale"));

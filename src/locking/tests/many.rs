@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::super::{
-    passed, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY, READ_AGAIN,
+    Entry, FRESH_FOR, HELD_FOR, Keeping, Locking, NOBODY, Not, READ_AGAIN, Short, passed,
 };
 use super::{FELL, OWN};
 use crate::formats::lock::{Locks, Standing, Untold};
@@ -118,63 +118,66 @@ fn read(id: &str, policy: Value) -> Account {
 }
 
 impl Locking for Street {
-    async fn locked_since(&self, _since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
-        self.unlogged.map_or_else(|| Ok(self.entries.clone()), Err)
+    fn locked_since(
+        &self,
+        _since: u64,
+    ) -> impl Future<Output = Result<Vec<Result<Entry, Option<u64>>>, Not>> {
+        std::future::ready(self.unlogged.map_or_else(|| Ok(self.entries.clone()), Err))
     }
 
-    async fn account_of(&self, id: &str) -> Result<Option<Account>, Not> {
+    fn account_of(&self, id: &str) -> impl Future<Output = Result<Option<Account>, Not>> {
         if let Some(not) = self.down() {
-            return Err(not);
+            return std::future::ready(Err(not));
         }
         if refuses(&self.unread, id) {
-            return Err(Not::Given);
+            return std::future::ready(Err(Not::Given));
         }
         let policies = self.policies.lock().map(|all| all.clone());
         let policy = policies.unwrap_or_default().remove(id);
-        Ok(policy.map(|policy| read(id, policy)))
+        std::future::ready(Ok(policy.map(|policy| read(id, policy))))
     }
 
-    async fn shut(&self) -> Result<Vec<Account>, Not> {
+    fn shut(&self) -> impl Future<Output = Result<Vec<Account>, Not>> {
         if let Some(not) = self.unlisted {
-            return Err(not);
+            return std::future::ready(Err(not));
         }
         let policies = self.policies.lock().map(|all| all.clone());
         let all = policies.unwrap_or_default().into_iter();
-        Ok(all
+        std::future::ready(Ok(all
             .map(|(id, policy)| read(&id, policy))
             .filter(|one| one.signed_in_by == By::Nobody)
             .map(|one| Account {
                 id: one.id.filter(|_| !self.nameless),
                 ..one
             })
-            .collect())
+            .collect()))
     }
 
-    async fn rewrite(&self, id: &str, policy: Value) -> Result<(), Not> {
+    fn rewrite(&self, id: &str, policy: Value) -> impl Future<Output = Result<(), Not>> {
         if let Some(not) = self.down() {
-            return Err(not);
+            return std::future::ready(Err(not));
         }
         if let Some(not) = self.cut.lock().ok().and_then(|mut cut| cut.take()) {
-            return Err(not);
+            return std::future::ready(Err(not));
         }
         if refuses(&self.unwritten, id) {
-            return Err(Not::Given);
+            return std::future::ready(Err(Not::Given));
         }
         if let Ok(mut policies) = self.policies.lock() {
             policies.insert(id.to_owned(), policy);
         }
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
 impl Keeping for Street {
-    async fn keep(&self, _locks: &Locks) -> bool {
+    fn keep(&self, _locks: &Locks) -> impl Future<Output = bool> {
         let Ok(mut left) = self.fails_after.lock() else {
-            return false;
+            return std::future::ready(false);
         };
         let fails = *left == Some(0);
         *left = left.and_then(|left| left.checked_sub(1));
-        !fails
+        std::future::ready(!fails)
     }
 }
 
@@ -535,6 +538,6 @@ async fn a_clock_set_back_that_cannot_be_recorded_changes_nothing_yet() {
     let (locks, _) = street.pass(earlier + 10, locks).await;
     let (locks, ended) = street.pass(earlier + 10 + HELD_FOR, locks).await;
     assert_eq!(ended, Ok(()));
-    assert!(locks.unfinished().is_empty());
+    assert_eq!(locks.unfinished(), [] as [crate::formats::lock::Lock; 0]);
     assert_eq!(street.provider("ana"), json!(OWN));
 }

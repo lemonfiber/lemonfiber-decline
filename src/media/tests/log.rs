@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use axum::http::Uri;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::{iso, seconds, Server as _, PAGE};
-use super::{jellyfin, nowhere, Dialect, Reached};
+use super::super::{PAGE, Server as _, iso, seconds};
+use super::{Dialect, Reached, jellyfin, nowhere};
 use crate::locking::{Locking as _, Not};
 
 /// When the invitation was issued.

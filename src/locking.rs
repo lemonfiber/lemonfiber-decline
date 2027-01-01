@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
 use crate::formats::waiting::Waiting;
-use crate::media::{normalised, Account, By, Server, Silent};
-use crate::policy::{with, ALLOWED, ANY_NUMBER, PROVIDER};
+use crate::media::{Account, By, Server, Silent, normalised};
+use crate::policy::{ALLOWED, ANY_NUMBER, PROVIDER, with};
 
 mod carrying;
 
@@ -299,13 +299,13 @@ async fn stepped(
             return (locks, ended);
         }
     }
-    if let Some(policy) = policy {
-        if let Err(not) = server.rewrite(&lock.account, policy).await {
-            return match Short::of(not) {
-                Some(short) => (locks, Err(short)),
-                None => refused(now, locks, lock, keeping).await,
-            };
-        }
+    if let Some(policy) = policy
+        && let Err(not) = server.rewrite(&lock.account, policy).await
+    {
+        return match Short::of(not) {
+            Some(short) => (locks, Err(short)),
+            None => refused(now, locks, lock, keeping).await,
+        };
     }
     let after = locks.clone().refused(&lock.account, false, now);
     let after = after.standing(&lock.account, lock.at, &standing);

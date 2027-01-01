@@ -10,7 +10,7 @@ use crate::formats::claim::Claims;
 use crate::formats::decline::{Invitation, Lapses, Refusals, Table, TokenHash};
 
 use crate::locking::Not;
-use crate::media::{normalised, Account, By, Server};
+use crate::media::{Account, By, Server, normalised};
 
 /// Where an invitation stands, in the terms the page answers in.
 #[derive(Debug, Clone, PartialEq, Eq)]

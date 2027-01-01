@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use super::recording::Records;
-use super::{fresh, media_server, now, Service};
-use crate::declining::{declinable, switched_off, On, Standing};
+use super::{Service, fresh, media_server, now};
+use crate::declining::{On, Standing, declinable, switched_off};
 use crate::formats::decline::{File, Refusal};
 use crate::formats::waiting::Declining;
 use crate::formats::{TokenHash, Unreadable};
 use crate::locking::{Beneath, Locking as _, Short};
-use crate::media::{normalised, MediaServer};
-use crate::policy::{with, DISABLED};
+use crate::media::{MediaServer, normalised};
+use crate::policy::{DISABLED, with};
 use crate::waiting::Noting as _;
 
 /// The invitation the secret `token` opens declined, in a task of its own: once begun it is
