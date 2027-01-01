@@ -1,5 +1,5 @@
 {
-  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:fb7400223fcbe30e047df1132544630ad58a25d12cdad5afca9ca75e61a820f3",
+  "recorded_from": "ghcr.io/lemonfiber/decline@sha256:66dfb89ee4ed93069c4d29a8d6b8658d0ee847caf8a041ba87d1a00d7879eb70",
   "note": "What came of choosing a password with a secret no invitation was made with.",
   "request": {"method": "POST", "path": "/lemonfiber/invite.decline/v1/claim", "accept": "application/json"},
   "response": {
