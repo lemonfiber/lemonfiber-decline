@@ -8,19 +8,19 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Form, FromRequest as _, Path, Request, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use super::choosing::claimed;
 use super::listening::Bounds;
 use super::recording::Records;
-use super::{now, Service};
+use super::{Service, now};
 use crate::claiming::Chosen;
-use crate::declining::{standing, On, Standing};
-use crate::formats::claim::ChosenAt;
+use crate::declining::{On, Standing, standing};
 use crate::formats::TokenHash;
-use crate::page::{page, Asked, Said, Wrong};
+use crate::formats::claim::ChosenAt;
+use crate::page::{Asked, Said, Wrong, page};
 
 /// The password somebody chose, typed twice.
 #[derive(Default, Deserialize)]
@@ -134,7 +134,7 @@ pub(super) async fn password(
             Chosen::Claimed => return answer(StatusCode::OK, &Said::Chosen(name)),
             Chosen::Used => return answer(StatusCode::OK, &Said::Standing(Standing::Accepted)),
             Chosen::NotOpen => {
-                return answer(StatusCode::OK, &Said::Standing(Standing::NoLongerOpen))
+                return answer(StatusCode::OK, &Said::Standing(Standing::NoLongerOpen));
             }
             Chosen::Unchanged => Wrong::Unanswered,
             Chosen::TooShort(_) => Wrong::Short,

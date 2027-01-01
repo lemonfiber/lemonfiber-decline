@@ -1,6 +1,6 @@
 use super::{
-    File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
-    LEAST, TABLE_FORMAT,
+    File, Invitation, Key, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, TABLE_FORMAT,
+    Table, TokenHash,
 };
 
 fn invitation(token: &str, lapses: u64) -> Invitation {

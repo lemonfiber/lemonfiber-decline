@@ -13,9 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
+use crate::formats::Unreadable;
 use crate::formats::decline::{File, Key, Lapses, Refusals};
 use crate::formats::server::{ActsOn, Dialect};
-use crate::formats::Unreadable;
 use crate::lapsing::{Taken, Taking};
 use crate::limit::{Limit, Limiter};
 use crate::locking::Beneath;

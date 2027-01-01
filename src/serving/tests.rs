@@ -3,18 +3,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::formats::decline::{
-    File, Invitation, Key, Lapses, Outcome, Refusals, Table, TokenHash, LEAST,
+    File, Invitation, Key, LEAST, Lapses, Outcome, Refusals, Table, TokenHash,
 };
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
-use super::{answers_ok, locking as looking, now, routes, took_back, Service};
+use super::{Service, answers_ok, locking as looking, now, routes, took_back};
 use crate::formats::waiting::Waiting;
 use crate::limit::Limit;
 use crate::settings::Settings;
@@ -263,7 +263,7 @@ async fn without_its_key_the_service_declines_nothing() {
     .await;
 
     assert!(body.contains("This invitation cannot be declined here"));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
 }
 
 #[tokio::test]
@@ -293,7 +293,7 @@ async fn without_a_pinned_certificate_the_key_is_never_sent() {
         .await;
         assert!(body.contains("This invitation cannot be declined here"));
     }
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
 }
 
@@ -315,7 +315,7 @@ async fn a_media_server_presenting_another_certificate_is_never_sent_the_key() {
     .await;
 
     assert!(body.contains("Nothing was declined."));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
     assert!(writes.lock().is_ok_and(|one| one.is_empty()));
 }
 
@@ -486,7 +486,7 @@ async fn a_refusal_that_cannot_be_recorded_yet_still_says_what_was_done() {
     .await;
 
     assert!(body.contains("You declined the invitation"));
-    assert!(config.read(File::Refusals).is_empty());
+    assert_eq!(config.read(File::Refusals), "");
     let waiting = Waiting::read(&config.read(File::Waiting)).unwrap_or_default();
     assert_eq!(waiting.declining.len(), 1);
 }
@@ -537,7 +537,7 @@ async fn nothing_is_declined_or_written_over_where_nothing_can_be_written() {
     assert!(body.contains("Nothing was declined."));
     assert!(writes.lock().is_ok_and(|writes| writes.is_empty()));
     assert_eq!(config.read(File::Refusals), "not a record");
-    assert!(config.set_aside().is_empty());
+    assert_eq!(config.set_aside(), [] as [Vec<u8>; 0]);
 }
 
 /// Bytes that are no text, so a record holding them is there and cannot be read.
@@ -633,7 +633,7 @@ async fn a_pass_with_nothing_due_reaches_nothing_and_writes_nothing() {
     let written = passed(&service(&config, NOWHERE, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 /// A media server holding the account `known` as [`jellyfin_holding_an_offer`] does, which
@@ -710,8 +710,8 @@ async fn while_the_record_of_refusals_cannot_be_read_a_pass_switches_off_and_rem
 }
 
 #[tokio::test]
-async fn while_the_record_of_refusals_is_there_and_is_no_text_a_pass_switches_off_and_removes_nothing(
-) {
+async fn while_the_record_of_refusals_is_there_and_is_no_text_a_pass_switches_off_and_removes_nothing()
+ {
     let config = lapsed("lapse-refusals-not-text");
     config.write_bytes(File::Refusals, NOT_TEXT);
     let (server, writes) = jellyfin_remembering_writes(&config);
@@ -794,7 +794,7 @@ async fn a_server_that_cannot_be_reached_is_left_for_the_next_pass() {
     let written = passed(&service(&config, NOWHERE, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 #[tokio::test]
@@ -815,9 +815,11 @@ async fn a_pass_adds_to_the_lapses_already_recorded() {
 
     let lapses = Lapses::read(&config.read(File::Lapses)).ok();
     assert!(written);
-    assert!(lapses
-        .as_ref()
-        .is_some_and(|lapses| lapses.of(&TokenHash::of("earlier")).is_some()));
+    assert!(
+        lapses
+            .as_ref()
+            .is_some_and(|lapses| lapses.of(&TokenHash::of("earlier")).is_some())
+    );
     assert_eq!(
         lapses.and_then(|lapses| lapses.of(&TokenHash::of("token")).map(|one| one.outcome)),
         Some(Outcome::Removed)
@@ -833,7 +835,7 @@ async fn without_its_key_a_pass_takes_nothing_back() {
     let written = passed(&service(&config, &server, Limit::standard()), now()).await;
 
     assert!(written);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }
 
 /// Whether `done` holds within five seconds, asked every 20 milliseconds.
@@ -871,5 +873,5 @@ async fn a_lapse_that_cannot_be_recorded_leaves_the_service_running() {
     running.abort();
 
     assert!(still_running);
-    assert!(config.read(File::Lapses).is_empty());
+    assert_eq!(config.read(File::Lapses), "");
 }

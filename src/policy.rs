@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Wait;
-use crate::locking::{nobody, NOBODY};
+use crate::locking::{NOBODY, nobody};
 
 /// What the server writes where an account allows any number of wrong passwords.
 pub(crate) const ANY_NUMBER: i64 = -1;

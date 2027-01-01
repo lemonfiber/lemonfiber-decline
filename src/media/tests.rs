@@ -7,15 +7,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use lemonfiber_pinned::Https;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 mod listing;
 mod log;
 mod person;
 
 use super::{
-    account, claimed, disabled, is, iso, locked, seconds, By, MediaServer, Server, Silent,
-    LOCKED_OUT,
+    By, LOCKED_OUT, MediaServer, Server, Silent, account, claimed, disabled, is, iso, locked,
+    seconds,
 };
 use crate::locking::{Entry, Locking as _, Not};
 
@@ -278,9 +278,10 @@ async fn every_call_carries_the_key_in_the_media_browser_header() {
         .lock()
         .map(|heard| heard.authorisation.clone())
         .unwrap_or_default();
-    assert!(said
-        .iter()
-        .all(|one| one.starts_with("MediaBrowser ") && one.contains("Token=\"the-key\"")));
+    assert!(
+        said.iter()
+            .all(|one| one.starts_with("MediaBrowser ") && one.contains("Token=\"the-key\""))
+    );
     assert_eq!(said.len(), 1);
 }
 
@@ -288,10 +289,12 @@ async fn every_call_carries_the_key_in_the_media_browser_header() {
 async fn an_account_the_server_does_not_hold_is_none_and_a_failure_is_silent() {
     let (base, _) = fake(StatusCode::OK);
     assert_eq!(jellyfin(base.clone()).account("unknown").await, Ok(None));
-    assert!(jellyfin(base)
-        .account("known")
-        .await
-        .is_ok_and(|one| one.is_some()));
+    assert!(
+        jellyfin(base)
+            .account("known")
+            .await
+            .is_ok_and(|one| one.is_some())
+    );
 
     let (failing, _) = fake(StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(jellyfin(failing).account("known").await, Err(Silent));
@@ -373,7 +376,7 @@ async fn an_id_that_would_step_out_of_its_path_reaches_nothing() {
         .lock()
         .map(|heard| heard.removed.clone())
         .unwrap_or_default();
-    assert!(removed.is_empty());
+    assert_eq!(removed, [] as [String; 0]);
 }
 
 #[test]
@@ -421,10 +424,12 @@ async fn looking_for_locks_reads_the_log_and_a_failure_is_silent() {
     let server = jellyfin(base);
 
     assert_eq!(server.locked_since(0).await, Ok(Vec::new()));
-    assert!(server
-        .account_of("known")
-        .await
-        .is_ok_and(|one| one.is_some()));
+    assert!(
+        server
+            .account_of("known")
+            .await
+            .is_ok_and(|one| one.is_some())
+    );
     assert_eq!(server.rewrite("known", json!({"Kept": 3})).await, Ok(()));
     let sent = heard
         .lock()

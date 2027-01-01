@@ -4,7 +4,7 @@
 use serde_json::json;
 
 use super::super::{HELD_FOR, NOBODY, READ_AGAIN};
-use super::{answers, entry, stands, House, FELL, OWN};
+use super::{FELL, House, OWN, answers, entry, stands};
 use crate::formats::lock::{Locks, Standing};
 use crate::policy::PROVIDER;
 

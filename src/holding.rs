@@ -23,13 +23,13 @@ use lemonfiber_ports::service::{
 use crate::claiming::Chosen;
 use crate::formats::claim::{ChosenAt, Claim, Claims};
 use crate::formats::decline::{
-    File, Invitation, Key, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+    File, Invitation, Key, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::Waiting;
 use crate::formats::{Pins, Unreadable};
-use crate::serving::{acted_on, claimed, Service};
+use crate::serving::{Service, acted_on, claimed};
 
 /// The name the service gives itself in a failure.
 const SERVICE: &str = "decline";
@@ -201,7 +201,7 @@ impl Declining for Holding {
                 return Err(Failure::Unsupported {
                     service: SERVICE.to_owned(),
                     detail: "the media server lifts its own locks".to_owned(),
-                })
+                });
             }
             Some((Dialect::Jellyfin, _)) => {}
         }

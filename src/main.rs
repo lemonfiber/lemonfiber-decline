@@ -26,7 +26,7 @@ mod waiting;
 use std::net::SocketAddr;
 use std::process::ExitCode;
 
-use tokio::signal::unix::{signal, SignalKind};
+use tokio::signal::unix::{SignalKind, signal};
 
 /// Where the service answers the household inside its container. The stack publishes it
 /// at the household binding tier; the port inside never changes.

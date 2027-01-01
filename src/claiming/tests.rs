@@ -1,11 +1,11 @@
 use std::sync::{LazyLock, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{chosen, Chosen, Person, Recording, SignedIn};
+use super::{Chosen, Person, Recording, SignedIn, chosen};
+use crate::formats::TokenHash;
 use crate::formats::claim::{ChosenAt, Claims};
 use crate::formats::decline::Invitation;
-use crate::formats::TokenHash;
 use crate::locking::Not;
 use crate::media::{Account, By, Server, Silent};
 
@@ -125,40 +125,49 @@ impl Server for House {
         true
     }
 
-    async fn account(&self, _id: &str) -> Result<Option<Account>, Silent> {
-        self.account.clone()
+    fn account(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Silent>> {
+        std::future::ready(self.account.clone())
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
-        Ok(false)
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Not>> {
+        std::future::ready(Ok(false))
     }
 
-    async fn disable(&self, _id: &str, _policy: Value) -> Result<(), Silent> {
+    fn disable(&self, _id: &str, _policy: Value) -> impl Future<Output = Result<(), Silent>> {
         self.note("disabled");
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
+    fn remove(&self, _id: &str) -> impl Future<Output = Result<(), Silent>> {
         self.note("removed");
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
 impl Person for House {
-    async fn sign_in(&self, name: &str, password: &str) -> Result<Option<SignedIn>, Not> {
+    fn sign_in(
+        &self,
+        name: &str,
+        password: &str,
+    ) -> impl Future<Output = Result<Option<SignedIn>, Not>> {
         if self.gone.lock().is_ok_and(|gone| *gone) {
-            return Err(Not::Answered);
+            return std::future::ready(Err(Not::Answered));
         }
         self.note("signed in");
-        Ok(
-            (name == "ana" && password == self.password()).then(|| SignedIn {
+        std::future::ready(Ok((name == "ana" && password == self.password()).then(
+            || SignedIn {
                 account: self.opens.clone(),
                 token: "session".to_owned(),
-            }),
-        )
+            },
+        )))
     }
 
-    async fn choose(&self, _signed: &SignedIn, _current: &str, chosen: &str) -> Result<(), Not> {
+    fn choose(
+        &self,
+        _signed: &SignedIn,
+        _current: &str,
+        chosen: &str,
+    ) -> impl Future<Output = Result<(), Not>> {
         self.note("changed");
         match self.change {
             Change::Made | Change::MadeUnanswered => put(&self.password, chosen.to_owned()),
@@ -166,26 +175,26 @@ impl Person for House {
             Change::Garbled => put(&self.password, "neither of the two".to_owned()),
             Change::Refused => {}
         }
-        if self.change == Change::Made {
+        std::future::ready(if self.change == Change::Made {
             Ok(())
         } else {
             Err(Not::Answered)
-        }
+        })
     }
 
-    async fn sign_out(&self, _signed: SignedIn) -> Result<(), Not> {
+    fn sign_out(&self, _signed: SignedIn) -> impl Future<Output = Result<(), Not>> {
         self.note("signed out");
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
 impl Recording for House {
-    async fn record(&self, claims: &Claims) -> bool {
+    fn record(&self, claims: &Claims) -> impl Future<Output = bool> {
         let Ok(mut left) = self.records.lock() else {
-            return false;
+            return std::future::ready(false);
         };
         if *left == 0 {
-            return false;
+            return std::future::ready(false);
         }
         *left -= 1;
         self.note(match claims.claims.last() {
@@ -193,7 +202,7 @@ impl Recording for House {
             Some(claim) if claim.finished => "recorded finished",
             Some(_) => "recorded begun",
         });
-        true
+        std::future::ready(true)
     }
 }
 
@@ -247,7 +256,7 @@ async fn a_password_shorter_than_twelve_characters_changes_nothing() {
         .choose_one(&letters('a', 'k'), Claims::default())
         .await;
     assert_eq!(short, Chosen::TooShort(12));
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 
     let (wide, _) = house
         .choose_one(&letters('à', 'ë'), Claims::default())
@@ -288,7 +297,7 @@ async fn an_account_that_cannot_be_claimed_is_neither_signed_in_to_nor_recorded(
         let (came, claims) = house.choose_one(&CHOSEN, Claims::default()).await;
 
         assert_eq!((came, finished(&claims)), (why, None));
-        assert!(house.happened().is_empty());
+        assert_eq!(house.happened(), [] as [String; 0]);
     }
 }
 
@@ -301,7 +310,7 @@ async fn nothing_is_changed_where_the_claim_cannot_be_recorded_first() {
 
     assert_eq!((came, finished(&claims)), (Chosen::Unchanged, None));
     assert_eq!(house.password(), *INTERIM);
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 }
 
 #[tokio::test]

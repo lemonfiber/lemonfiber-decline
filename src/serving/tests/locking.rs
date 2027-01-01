@@ -5,12 +5,12 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::super::looking::{locking, looked, said, wait_after, LOOK, LOOK_AT_MOST};
-use super::{asked, now, passed, served, service, Config, NOWHERE};
+use super::super::looking::{LOOK, LOOK_AT_MOST, locking, looked, said, wait_after};
+use super::{Config, NOWHERE, asked, now, passed, served, service};
 use crate::formats::decline::{
-    File, Invitation, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash, LEAST,
+    File, Invitation, LEAST, Lapse, Lapses, Left, Outcome, Refusal, Refusals, Table, TokenHash,
 };
 use crate::formats::lock::{Locks, Standing, Untold};
 use crate::limit::Limit;
@@ -480,9 +480,11 @@ fn each_account_and_entry_a_look_met_is_said_once() {
         assert!(line.contains(told), "{line}");
     }
     assert_eq!(said.len(), 4);
-    assert!(passed_by(&met, &met).is_empty());
+    assert_eq!(passed_by(&met, &met), [] as [String; 0]);
     let let_again = met.clone().refused("ana", false, 9);
-    assert!(passed_by(&met, &let_again)
-        .iter()
-        .all(|line| line.contains("ana") && line.contains("again")));
+    assert!(
+        passed_by(&met, &let_again)
+            .iter()
+            .all(|line| line.contains("ana") && line.contains("again"))
+    );
 }

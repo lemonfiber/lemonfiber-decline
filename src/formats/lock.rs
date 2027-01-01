@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use super::Unreadable;
 use super::decline::File;
 use super::shape::{formatted, read, written};
-use super::Unreadable;
 use crate::media::normalised;
 
 /// The shape of [`Locks`] this build reads and writes.

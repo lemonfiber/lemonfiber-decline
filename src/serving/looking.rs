@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::recording::Records;
-use super::{doubt, fresh, media_server, now, Service};
+use super::{Service, doubt, fresh, media_server, now};
+use crate::formats::Unreadable;
 use crate::formats::decline::{File, Invitation, Lapses, Left, Outcome, Refusals, Table};
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::server::Dialect;
 use crate::formats::waiting::Waiting;
-use crate::formats::Unreadable;
 use crate::locking::{Beneath, Keeping as _, Short};
-use crate::media::{normalised, MediaServer};
+use crate::media::{MediaServer, normalised};
 use crate::waiting::Known;
 
 /// How often the service looks for accounts the media server locked.
@@ -101,10 +101,10 @@ pub(super) async fn sought(service: &Service, server: &MediaServer, at: u64) -> 
         Ok(()) => waited(config, server, at).await,
         cut => cut,
     };
-    if matches!(waited, Err(Short::Silent | Short::Keyless)) {
-        if let Ok(locks) = records.locks().await {
-            let _ = records.keep(&locks.answered(false, at)).await;
-        }
+    if matches!(waited, Err(Short::Silent | Short::Keyless))
+        && let Ok(locks) = records.locks().await
+    {
+        let _ = records.keep(&locks.answered(false, at)).await;
     }
     match waited {
         Err(Short::Unkept) => {}

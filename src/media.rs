@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::claiming::{Person, SignedIn};
 use crate::formats::decline::Key;
 use crate::formats::server::Dialect;
-use crate::locking::{nobody, Entry, Locking, Not};
+use crate::locking::{Entry, Locking, Not, nobody};
 
 /// Who signs an account in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

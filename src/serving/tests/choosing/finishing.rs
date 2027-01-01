@@ -9,12 +9,12 @@ use serde_json::json;
 use tower::ServiceExt as _;
 
 use super::super::locking::OWN;
-use super::super::{now, NOWHERE};
-use super::{with, Invited, Odd, INTERIM, MINE, SECRET, SHUT};
-use crate::formats::decline::{File, Table, TokenHash, LEAST};
+use super::super::{NOWHERE, now};
+use super::{INTERIM, Invited, MINE, Odd, SECRET, SHUT, with};
+use crate::formats::decline::{File, LEAST, Table, TokenHash};
 use crate::formats::lock::{Lock, Locks, SetAside, Standing};
 use crate::formats::waiting::{Declining, Waiting};
-use crate::locking::{Short, NOBODY};
+use crate::locking::{NOBODY, Short};
 use crate::serving::looking::looked;
 use crate::serving::routes;
 
@@ -341,7 +341,7 @@ async fn a_form_that_never_comes_is_not_waited_for() {
         answered.ok().map(|answer| answer.status()),
         Some(StatusCode::REQUEST_TIMEOUT)
     );
-    assert!(ana.asked().is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
 }
 
 /// A hold for wrong passwords that is over does not bring back a code that ended meanwhile.
@@ -366,7 +366,7 @@ async fn a_hold_that_is_lifted_leaves_an_ended_code_ended() {
     assert_eq!(looked(&ana.service, now()).await, Ok(()));
 
     let locks = Locks::read(&ana.config.read(File::Locks)).unwrap_or_default();
-    assert!(locks.unfinished().is_empty());
+    assert_eq!(locks.unfinished(), [] as [crate::formats::lock::Lock; 0]);
     assert_eq!(ana.policy("AuthenticationProviderId"), json!(NOBODY));
     assert_eq!(ana.policy("LoginAttemptsBeforeLockout"), json!(-1));
 }

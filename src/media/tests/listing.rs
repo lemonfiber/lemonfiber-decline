@@ -3,11 +3,11 @@
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::jellyfin;
 use super::log::answering;
-use crate::locking::{Locking as _, Not, NOBODY};
+use crate::locking::{Locking as _, NOBODY, Not};
 
 /// What the server says of the accounts no password opens where `GET /Users` answers this.
 async fn shut(status: StatusCode, answer: Value) -> Result<Vec<Option<String>>, Not> {

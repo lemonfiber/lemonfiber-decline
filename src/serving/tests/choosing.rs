@@ -4,22 +4,22 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use lemonfiber_ports::sealing::{seal, Bound};
+use lemonfiber_ports::sealing::{Bound, seal};
 use lemonfiber_ports::service::{ClaimedAt, Claiming, Declining as _};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::super::looking::looked;
 use super::super::routes;
 use super::locking::OWN;
-use super::{now, passed, served, service, Config, Service, NOWHERE};
+use super::{Config, NOWHERE, Service, now, passed, served, service};
 use crate::formats::claim::Claims;
-use crate::formats::decline::{File, Invitation, Refusals, Table, TokenHash, LEAST};
+use crate::formats::decline::{File, Invitation, LEAST, Refusals, Table, TokenHash};
 use crate::formats::server::{ActsOn, Dialect};
 use crate::formats::waiting::Waiting;
 use crate::holding::Holding;
@@ -347,7 +347,7 @@ async fn somebody_chooses_their_password_on_the_page_and_the_link_is_used() {
     let ana = Invited::new("page");
     let (_, page, headers) = ana.sends(&format!("/invitation/{SECRET}"), "", false).await;
     assert!(page.contains("value=\"Ana\"") && page.contains("This page is not encrypted."));
-    assert!(ana.asked().is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
     let header = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     assert_eq!(header("cache-control"), Some("no-store"));
     assert_eq!(header("referrer-policy"), Some("no-referrer"));
@@ -391,8 +391,8 @@ async fn two_that_differ_or_one_too_short_change_nothing_and_ask_the_server_noth
         assert!(ana.sends(&path, sent, false).await.1.contains(short));
     }
 
-    assert!(ana.asked().is_empty());
-    assert!(ana.claims().claims.is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
+    assert_eq!(ana.claims().claims, [] as [crate::formats::claim::Claim; 0]);
     assert!(ana.chooses(&MINE).await.contains(SET));
 }
 
@@ -589,7 +589,7 @@ async fn an_invitation_whose_secret_opens_no_password_is_not_open() {
 
         assert!(ana.chooses(&MINE).await.contains(SHUT));
     }
-    assert!(ana.asked().is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
 }
 
 #[tokio::test]
@@ -598,7 +598,7 @@ async fn without_a_key_no_password_is_chosen_and_the_invitation_stands() {
     let _ = std::fs::remove_file(ana.config.0.join(File::Key.name()));
 
     assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
-    assert!(ana.claims().claims.is_empty());
+    assert_eq!(ana.claims().claims, [] as [crate::formats::claim::Claim; 0]);
 }
 
 /// A record that is there and cannot be read never reads as empty.
@@ -693,7 +693,7 @@ async fn a_media_server_that_cannot_be_read_back_is_not_asked() {
     ana.config.write(File::Server, &elsewhere.written());
     assert!(ana.chooses(&MINE).await.contains(UNCHANGED));
 
-    assert!(ana.asked().is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
 }
 
 #[tokio::test]
@@ -721,7 +721,7 @@ async fn an_account_the_media_server_no_longer_holds_is_not_open() {
     with(&ana.house, |house| house.odd = Odd::Gone);
 
     assert!(ana.chooses(&MINE).await.contains(SHUT));
-    assert!(ana.claims().claims.is_empty());
+    assert_eq!(ana.claims().claims, [] as [crate::formats::claim::Claim; 0]);
 }
 
 /// Where neither password opens the account afterwards, whether somebody has it is not known,
@@ -749,8 +749,8 @@ async fn an_account_a_code_ended_on_is_not_reported_as_shut_for_no_reason() {
     assert_eq!(looked(&ana.service, at + 20).await, Ok(()));
 
     let locks = ana.contract().locks().await.unwrap_or_default();
-    assert!(locks.locks.is_empty());
-    assert!(!ana.config.read(File::Locks).is_empty());
+    assert_eq!(locks.locks, [] as [lemonfiber_ports::service::LockedOut; 0]);
+    assert_ne!(ana.config.read(File::Locks), "");
 }
 
 /// Jellyfin says whose password moved, so where its log no longer reaches back nothing is
@@ -833,5 +833,5 @@ async fn the_address_something_was_sent_to_opens_the_page() {
         assert_eq!(status, StatusCode::OK);
         assert!(said.contains("value=\"Ana\""));
     }
-    assert!(ana.asked().is_empty());
+    assert_eq!(ana.asked(), [] as [&str; 0]);
 }

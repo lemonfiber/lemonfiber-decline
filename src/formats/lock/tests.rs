@@ -1,4 +1,4 @@
-use super::{Lock, Locks, SetAside, Standing, Untold, KEPT_FOR};
+use super::{KEPT_FOR, Lock, Locks, SetAside, Standing, Untold};
 
 fn lock(account: &str, at: u64, administrator: bool, standing: Standing) -> Lock {
     Lock {
@@ -147,7 +147,10 @@ fn a_lock_over_for_thirty_days_goes_and_an_unfinished_one_never_does() {
     assert_eq!(locks.clone().pruned(99 + KEPT_FOR).kept.len(), 2);
     let blurred = locks.clone().blurred(None, 100);
     assert_eq!(blurred.clone().pruned(99 + KEPT_FOR).blurred.len(), 1);
-    assert!(blurred.pruned(100 + KEPT_FOR).blurred.is_empty());
+    assert_eq!(
+        blurred.pruned(100 + KEPT_FOR).blurred,
+        [] as [crate::formats::lock::Blurred; 0]
+    );
     let kept = locks.pruned(100 + KEPT_FOR).kept;
     assert_eq!(
         kept.iter()

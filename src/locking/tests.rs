@@ -1,8 +1,8 @@
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{passed, Beneath, Entry, Keeping, Locking, Not, Short, FRESH_FOR, HELD_FOR, NOBODY};
+use super::{Beneath, Entry, FRESH_FOR, HELD_FOR, Keeping, Locking, NOBODY, Not, Short, passed};
 use crate::formats::lock::{Lock, Locks, Standing, Untold};
 use crate::formats::waiting::Waiting;
 use crate::media::{Account, By, Silent};
@@ -49,10 +49,10 @@ impl House {
     }
 
     fn set(&self, field: &str, value: Value) {
-        if let Ok(mut policy) = self.account.lock() {
-            if let Some(fields) = policy.as_mut().and_then(Value::as_object_mut) {
-                fields.insert(field.to_owned(), value);
-            }
+        if let Ok(mut policy) = self.account.lock()
+            && let Some(fields) = policy.as_mut().and_then(Value::as_object_mut)
+        {
+            fields.insert(field.to_owned(), value);
         }
     }
 
@@ -99,29 +99,32 @@ fn answers(which: &Mutex<bool>, now: bool) {
 }
 
 impl Locking for House {
-    async fn locked_since(&self, since: u64) -> Result<Vec<Result<Entry, Option<u64>>>, Not> {
+    fn locked_since(
+        &self,
+        since: u64,
+    ) -> impl Future<Output = Result<Vec<Result<Entry, Option<u64>>>, Not>> {
         if !self.looking {
-            return Err(Not::Answered);
+            return std::future::ready(Err(Not::Answered));
         }
-        Ok(self
+        std::future::ready(Ok(self
             .entries
             .iter()
             .filter(|entry| entry.at >= since)
             .cloned()
             .map(Ok)
-            .collect())
+            .collect()))
     }
 
-    async fn shut(&self) -> Result<Vec<Account>, Not> {
-        Ok(Vec::new())
+    fn shut(&self) -> impl Future<Output = Result<Vec<Account>, Not>> {
+        std::future::ready(Ok(Vec::new()))
     }
 
-    async fn account_of(&self, _id: &str) -> Result<Option<Account>, Not> {
+    fn account_of(&self, _id: &str) -> impl Future<Output = Result<Option<Account>, Not>> {
         if !self.reading.lock().is_ok_and(|reading| *reading) {
-            return Err(Not::Answered);
+            return std::future::ready(Err(Not::Answered));
         }
         let policy = self.account.lock().ok().and_then(|policy| policy.clone());
-        Ok(policy.map(|policy| Account {
+        std::future::ready(Ok(policy.map(|policy| Account {
             id: Some("8C7A".to_owned()),
             name: Some("ana".to_owned()),
             signed_in_by: policy
@@ -133,28 +136,28 @@ impl Locking for House {
             administrator: self.administrator,
             disabled: policy.get("IsDisabled") == Some(&json!(true)),
             policy,
-        }))
+        })))
     }
 
-    async fn rewrite(&self, _id: &str, policy: Value) -> Result<(), Not> {
+    fn rewrite(&self, _id: &str, policy: Value) -> impl Future<Output = Result<(), Not>> {
         if !self.writing.lock().is_ok_and(|writing| *writing) {
-            return Err(Not::Answered);
+            return std::future::ready(Err(Not::Answered));
         }
         self.note("written");
         if let Ok(mut held) = self.account.lock() {
             *held = Some(policy);
         }
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
 impl Keeping for House {
-    async fn keep(&self, locks: &Locks) -> bool {
+    fn keep(&self, locks: &Locks) -> impl Future<Output = bool> {
         let Ok(mut left) = self.keeping.lock() else {
-            return false;
+            return std::future::ready(false);
         };
         if *left == 0 {
-            return false;
+            return std::future::ready(false);
         }
         *left -= 1;
         let how = locks
@@ -171,7 +174,7 @@ impl Keeping for House {
                 Standing::NotTold(_) => "not told",
             });
         self.note(&format!("kept {how}"));
-        true
+        std::future::ready(true)
     }
 }
 
@@ -225,7 +228,7 @@ async fn a_held_lock_is_left_alone_until_a_quarter_of_an_hour_after_it_fell() {
     house.happened();
 
     let (locks, _) = house.pass(FELL + HELD_FOR - 1, locks).await;
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
     assert_eq!(house.of("AuthenticationProviderId"), json!(NOBODY));
 
     house.set("InvalidLoginAttemptCount", json!(9));
@@ -239,7 +242,7 @@ async fn a_held_lock_is_left_alone_until_a_quarter_of_an_hour_after_it_fell() {
 
     let (_, ended) = house.pass(FELL + HELD_FOR + 10, locks).await;
     assert_eq!(ended, Ok(()));
-    assert!(house.happened().is_empty());
+    assert_eq!(house.happened(), [] as [String; 0]);
 }
 
 #[tokio::test]
@@ -366,14 +369,14 @@ async fn an_account_that_is_on_or_gone_or_closed_leaves_no_lock() {
         *account = None;
     }
     let (locks, _) = gone.pass(FELL + 5, Locks::default()).await;
-    assert!(locks.kept.is_empty());
+    assert_eq!(locks.kept, [] as [crate::formats::lock::Lock; 0]);
 
     let closed = House::locked();
     let (locks, _) = passed(FELL + 5, Locks::default(), &closed, &closed, |id, _| {
         Some(id == "8c7a")
     })
     .await;
-    assert!(locks.kept.is_empty());
+    assert_eq!(locks.kept, [] as [crate::formats::lock::Lock; 0]);
     assert_eq!(closed.of("IsDisabled"), json!(true));
 }
 
@@ -551,7 +554,7 @@ async fn a_held_account_nobody_knows_is_forgotten_after_thirty_days() {
 
     let (locks, _) = house.pass(FELL + 31 * 24 * 60 * 60, locks).await;
 
-    assert!(stands(&locks).is_empty());
+    assert_eq!(stands(&locks), [] as [crate::formats::lock::Standing; 0]);
 }
 
 #[tokio::test]
@@ -560,7 +563,7 @@ async fn a_service_that_never_looked_looks_two_minutes_back_and_no_further() {
 
     let (locks, _) = house.pass(FELL + FRESH_FOR + 1, Locks::default()).await;
 
-    assert!(locks.kept.is_empty());
+    assert_eq!(locks.kept, [] as [crate::formats::lock::Lock; 0]);
     assert_eq!(house.of("IsDisabled"), json!(true));
 }
 
@@ -595,16 +598,16 @@ impl crate::media::Server for House {
         Ok(self.account_of(id).await?)
     }
 
-    async fn claimed_since(&self, _id: &str, _since: u64) -> Result<bool, Not> {
-        Ok(false)
+    fn claimed_since(&self, _id: &str, _since: u64) -> impl Future<Output = Result<bool, Not>> {
+        std::future::ready(Ok(false))
     }
 
     async fn disable(&self, id: &str, policy: Value) -> Result<(), Silent> {
         Ok(self.rewrite(id, policy).await?)
     }
 
-    async fn remove(&self, _id: &str) -> Result<(), Silent> {
-        Ok(())
+    fn remove(&self, _id: &str) -> impl Future<Output = Result<(), Silent>> {
+        std::future::ready(Ok(()))
     }
 }
 

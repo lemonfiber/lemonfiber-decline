@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::{Json, Router};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::log::answering;
-use super::{jellyfin, nowhere, Dialect, MediaServer};
+use super::{Dialect, MediaServer, jellyfin, nowhere};
 use crate::claiming::{Person as _, SignedIn};
 use crate::locking::Not;
 
