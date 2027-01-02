@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 
 use crate::formats::Unreadable;
 use crate::formats::decline::{File, Key, Lapses, Refusals};
-use crate::formats::server::{ActsOn, Dialect};
+use crate::formats::server::{ActsOn, Dialect, Whose};
 use crate::lapsing::{Taken, Taking};
 use crate::limit::{Limit, Limiter};
 use crate::locking::Beneath;
@@ -76,6 +76,9 @@ impl Service {
 /// Where an invitation is answered, with `{token}` where its secret goes.
 pub(crate) const PAGE: &str = "/invitation/{token}";
 
+/// Where a link an earlier release handed out leads, which offers a refusal alone.
+const EARLIER: &str = "/decline/{token}";
+
 /// The most a form sent to the page may hold, in bytes.
 const FORM_AT_MOST: usize = 4 * 1024;
 
@@ -95,6 +98,7 @@ pub(crate) fn routes(service: Arc<Service>) -> Router {
             &format!("{PAGE}/decline"),
             get(answering::shown).post(answering::declined),
         )
+        .route(EARLIER, get(answering::shown).post(answering::declined))
         .fallback(answering::nothing)
         .layer(axum::extract::DefaultBodyLimit::max(FORM_AT_MOST))
         .layer(axum::middleware::map_response(answering::guarded))
@@ -279,6 +283,19 @@ pub(crate) async fn acted_on(settings: &Settings) -> Option<(Dialect, lemonfiber
             let base = lemonfiber_pinned::Https::parse(&server.address)?;
             Some((server.native, base))
         }
+    }
+}
+
+/// Whose locks may be taken over on the media server acted on: everybody's where the core did not
+/// say, and nobody's where what it handed over cannot be read back.
+pub(crate) async fn whose_locks(config: &std::path::Path) -> Whose {
+    match crate::holding::kept_in(config, File::Server.name()).await {
+        Ok(None) => Whose::Everybody,
+        Ok(Some(text)) => ActsOn::read(&text).map_or_else(
+            |_| Whose::Named(Vec::new()),
+            |server| server.locks.unwrap_or(Whose::Everybody),
+        ),
+        Err(_) => Whose::Named(Vec::new()),
     }
 }
 

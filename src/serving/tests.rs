@@ -20,6 +20,7 @@ use crate::limit::Limit;
 use crate::settings::Settings;
 
 mod choosing;
+mod keeping;
 mod listening;
 mod living;
 mod locking;
@@ -78,8 +79,9 @@ impl Config {
                 name: "Ana".to_owned(),
                 issued: now() - 60,
                 lapses: now() + 3_600,
-                sealed: None,
+                sealed: Some("sealed".to_owned()),
                 code: false,
+                keep: false,
             }],
         );
         self.write(File::Table, &table.written());
@@ -338,14 +340,14 @@ async fn a_refusal_over_the_limit_is_turned_away() {
     assert!(body.contains("Wait a minute, then try again."));
 }
 
-/// A link that is no invitation's page, one of an older service too, says in plain words that
-/// nothing is open there and whom to ask, and the same for each.
+/// A link that is no invitation's page says in plain words that nothing is open there and whom to
+/// ask, and the same for each.
 #[tokio::test]
 async fn every_other_address_says_that_no_invitation_is_open_there() {
     let config = Config::new("other").with_invitation();
     let service = service(&config, "", Limit::standard());
     let mut answers = Vec::new();
-    for path in ["/", "/decline/token", "/decline/another", "/invitation/"] {
+    for path in ["/", "/decline", "/invitation/"] {
         let (status, body, cached) = asked(service.clone(), "GET", path).await;
 
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
@@ -600,6 +602,7 @@ fn lapsed(name: &str) -> Config {
             lapses: now() - 60,
             sealed: None,
             code: false,
+            keep: false,
         }],
     );
     config.write(File::Table, &table.written());

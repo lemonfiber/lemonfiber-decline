@@ -33,6 +33,9 @@ changes nothing.
   lemonfiber app's own claim goes the same way.
 - **Declining** switches the account off and records that, which lemonfiber tells
   the operator.
+- An invitation lemonfiber hands over without a password can only be declined, and
+  the page then offers nothing else. Links of the form `/decline/<secret>`, which
+  earlier releases handed out, open the same page.
 - Whoever opens an address that is not, or no longer, an open invitation gets one
   and the same answer, which says nothing about who lives there.
 
@@ -46,11 +49,12 @@ somebody else's.
   working, and the television it was typed on stays signed in. While an invitation
   is open, wrong passwords lock nothing, so nobody can keep the invited person out.
 - It takes back every invitation whose window has closed: it removes an account
-  nobody was ever seen in, and switches off one that was offered again and not
-  taken up. An account somebody chose a password for, or opened with its one-time
-  code, is left as it is.
+  nobody was ever seen in, and switches off one that somebody has been in. One
+  lemonfiber told it to keep, because it was there before its invitation, it never
+  removes and always switches off. An account somebody chose a password for, or
+  opened with its one-time code, is left as it is.
 - It lets an account in again fifteen minutes after Jellyfin locked it for wrong
-  passwords.
+  passwords, where lemonfiber lets it take over the locks of that account.
 
 It takes nothing back while the media server does not answer.
 

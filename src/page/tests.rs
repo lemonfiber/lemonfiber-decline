@@ -11,11 +11,19 @@ fn asked(wrong: Option<Wrong>, encrypted: bool) -> String {
     }))
 }
 
+fn offered() -> String {
+    page(&Said::Offered {
+        token: "se<cret",
+        name: "A<na",
+    })
+}
+
 /// Every page there is.
 fn pages() -> Vec<String> {
     let mut pages = vec![
         asked(None, false),
         asked(None, true),
+        offered(),
         page(&Said::Chosen("Ana".to_owned())),
         page(&Said::Untold),
         page(&Said::Limited),
@@ -81,6 +89,19 @@ fn an_open_invitation_names_who_it_is_for_and_asks_for_the_password_twice() {
     assert!(shown.contains("At least 12 characters."));
     assert!(shown.contains("action=\"/invitation/secret/decline\""));
     assert!(!shown.contains("role=\"alert\"") && !shown.contains(" aria-invalid="));
+}
+
+#[test]
+fn an_invitation_without_a_password_offers_a_refusal_and_nothing_else() {
+    let shown = offered();
+
+    assert!(shown.contains(
+        "as <strong>A&lt;na</strong>. This invitation doesn't let you choose a password."
+    ));
+    assert!(shown.contains("ask whoever sent the invitation for a new one"));
+    assert!(shown.contains("action=\"/invitation/se&lt;cret/decline\""));
+    assert_eq!(shown.matches("<form").count(), 1);
+    assert!(!shown.contains("<input"));
 }
 
 /// It is said above the field, so before anything is typed.

@@ -83,7 +83,7 @@ pub const LEAST: u32 = 12;
 pub struct Invitation {
     /// The hash of its secret.
     pub token: TokenHash,
-    /// The media server's identifier for the account made for it.
+    /// The media server's identifier for its account.
     pub account: String,
     /// The name the account was made under, which the page names.
     pub name: String,
@@ -93,10 +93,20 @@ pub struct Invitation {
     /// When it lapses, in seconds since the Unix epoch.
     pub lapses: u64,
     /// The password the account holds until somebody chooses one, which only the invitation's
-    /// secret opens; none where the core made it none, and then nobody can choose one.
+    /// secret opens; none, or an empty one, where the core brought none, and then the invitation
+    /// can only be declined.
     pub sealed: Option<String>,
     /// Whether that password is a one-time code.
     pub code: bool,
+    /// Whether the account was there before an invitation, so it is switched off where this one
+    /// lapses and never removed. A table that does not say is one of accounts to keep.
+    #[serde(default = "unsaid")]
+    pub keep: bool,
+}
+
+/// Whether an account a table says nothing of is kept.
+const fn unsaid() -> bool {
+    true
 }
 
 impl Invitation {
@@ -104,6 +114,14 @@ impl Invitation {
     #[must_use]
     pub fn open_at(&self, now: u64) -> bool {
         now < self.lapses
+    }
+
+    /// Whether a password can be chosen with it: it came with the one its account holds.
+    #[must_use]
+    pub fn takes_a_password(&self) -> bool {
+        self.sealed
+            .as_ref()
+            .is_some_and(|sealed| !sealed.is_empty())
     }
 }
 

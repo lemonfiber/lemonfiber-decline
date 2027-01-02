@@ -1,5 +1,5 @@
 //! Every conformance recording, held to the one judge the core reads recordings with, and the
-//! contract the service says it speaks, held to the one its manifest names.
+//! contract the service says it speaks and what it offers of it, held to its manifest.
 
 use std::path::Path;
 
@@ -15,9 +15,9 @@ fn every_case_the_manifest_declares_passes_the_judge_the_core_reads_recordings_w
 }
 
 #[test]
-fn the_adapter_says_it_speaks_each_contract_exactly_as_the_manifest_names_it() {
+fn the_service_speaks_and_offers_exactly_what_the_manifest_names() {
     assert_eq!(
-        unsaid(root(), "decline", &lemonfiber_decline::about().speaks),
+        unsaid(root(), "decline", &lemonfiber_decline::about()),
         Vec::<String>::new()
     );
 }

@@ -56,6 +56,7 @@ impl Life {
                 lapses: invited + 2 * DAY,
                 sealed: None,
                 code: false,
+                keep: false,
             }],
         );
         config.write(File::Table, &table.written());

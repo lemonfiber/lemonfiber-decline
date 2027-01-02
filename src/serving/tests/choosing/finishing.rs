@@ -139,6 +139,7 @@ async fn a_move_to_another_media_server_and_back_loses_nothing() {
     let elsewhere = ActedOn {
         native: "jellyfin".to_owned(),
         address: NOWHERE.to_owned(),
+        locks: None,
     };
     let cut = ana.contract().hold("another", &pins, Some(elsewhere)).await;
     assert!(cut.is_err());
@@ -157,6 +158,7 @@ async fn a_move_whose_key_cannot_be_taken_away_is_refused() {
     let elsewhere = ActedOn {
         native: "jellyfin".to_owned(),
         address: NOWHERE.to_owned(),
+        locks: None,
     };
 
     let pins = ["ab".repeat(32)];
@@ -197,6 +199,7 @@ async fn a_move_from_a_server_that_cannot_be_read_takes_its_key_away() {
     let elsewhere = ActedOn {
         native: "jellyfin".to_owned(),
         address: NOWHERE.to_owned(),
+        locks: None,
     };
     let blocked = format!("{}.writing", File::Pins.name());
     let _ = std::fs::create_dir(ana.config.0.join(blocked));
@@ -381,6 +384,7 @@ async fn a_hold_that_names_the_same_server_keeps_the_key_until_it_is_replaced() 
     let same = ActedOn {
         native: "jellyfin".to_owned(),
         address: ana.service.settings.jellyfin.to_string(),
+        locks: None,
     };
 
     let pins = ["ab".repeat(32)];

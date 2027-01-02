@@ -10,6 +10,7 @@ use super::super::{
 };
 use super::{FELL, OWN};
 use crate::formats::lock::{Locks, Standing, Untold};
+use crate::formats::server::Whose;
 use crate::media::{Account, By};
 use crate::policy::PROVIDER;
 
@@ -86,7 +87,8 @@ impl Street {
     }
 
     async fn pass(&self, now: u64, locks: Locks) -> (Locks, Result<(), Short>) {
-        passed(now, locks, self, self, |_, _| Some(false)).await
+        let closed = |_: &str, _: u64| Some(false);
+        passed(now, locks, self, self, (&Whose::Everybody, closed)).await
     }
 }
 

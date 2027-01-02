@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::Unreadable;
 use super::decline::File;
 use super::shape::{formatted, read, written};
+use crate::media::normalised;
 
 /// The shape of [`ActsOn`] this build reads and writes.
 const FORMAT: u32 = 1;
@@ -39,6 +40,29 @@ impl Dialect {
     }
 }
 
+/// Whose locks may be taken over on the server acted on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Whose {
+    /// Everybody's.
+    Everybody,
+    /// Those of these accounts alone, each by the media server's identifier.
+    Named(Vec<String>),
+}
+
+impl Whose {
+    /// Whether a lock of `account` is one of them.
+    pub(crate) fn include(&self, account: &str) -> bool {
+        match self {
+            Self::Everybody => true,
+            Self::Named(accounts) => {
+                let account = normalised(account);
+                accounts.iter().any(|one| normalised(one) == account)
+            }
+        }
+    }
+}
+
 /// The media server the key held is for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ActsOn {
@@ -48,6 +72,9 @@ pub(crate) struct ActsOn {
     pub(crate) native: Dialect,
     /// The address of its internal TLS port.
     pub(crate) address: String,
+    /// Whose locks may be taken over there, where the core said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) locks: Option<Whose>,
 }
 
 impl ActsOn {
@@ -57,7 +84,13 @@ impl ActsOn {
             format: FORMAT,
             native,
             address,
+            locks: None,
         }
+    }
+
+    /// This, where the locks of `locks` alone may be taken over.
+    pub(crate) fn taking(self, locks: Option<Whose>) -> Self {
+        Self { locks, ..self }
     }
 
     /// This as it is written to [`File::Server`].

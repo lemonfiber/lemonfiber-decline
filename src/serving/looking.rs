@@ -183,8 +183,10 @@ async fn locks_sought(config: &Path, server: &MediaServer, at: u64) -> Result<()
     };
     let closing = Closing::read(config, at).await;
     let closed = |account: &str, by: u64| closing.of(account, by);
+    let whose = super::whose_locks(config).await;
     let before = locks.clone();
-    let (locks, ended) = crate::locking::passed(at, locks, &server, &records, closed).await;
+    let taking = (&whose, closed);
+    let (locks, ended) = crate::locking::passed(at, locks, &server, &records, taking).await;
     for line in passed_by(&before, &locks) {
         eprintln!("decline: {line}");
     }
