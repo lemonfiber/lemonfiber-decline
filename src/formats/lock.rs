@@ -229,6 +229,15 @@ impl Locks {
         self
     }
 
+    /// These, without the unfinished lock of `account`: nothing was written to that account.
+    #[must_use]
+    pub(crate) fn without(mut self, account: &str) -> Self {
+        if let Some(place) = self.left_place(account) {
+            self.kept.remove(place);
+        }
+        self
+    }
+
     /// These, with a look at `at` that the media server answered or did not: since when it has
     /// not is the first such look.
     #[must_use]

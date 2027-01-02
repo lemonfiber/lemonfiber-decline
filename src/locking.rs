@@ -11,15 +11,20 @@
 //! hold never switches an account on. Each step is recorded before the account is
 //! written, so a stop between the two is finished at the next pass, and where the record
 //! cannot be written nothing is taken over.
+//!
+//! **Only the locks the core lets it take over are taken over.** A lock of any other account is
+//! passed by with nothing asked of that account and nothing written to it. A hold that stands is
+//! finished all the same, whoever's it is, because no password opens the account until it is.
 
 use std::collections::HashMap;
 
 use serde_json::Value;
 
 use crate::formats::lock::{Lock, Locks, Seen, Standing, Untold};
+use crate::formats::server::Whose;
 use crate::formats::waiting::Waiting;
 use crate::media::{Account, By, Server, Silent, normalised};
-use crate::policy::{ALLOWED, ANY_NUMBER, PROVIDER, with};
+use crate::policy::{ALLOWED, ANY_NUMBER, PROVIDER, unanswered, with};
 
 mod carrying;
 
@@ -115,7 +120,8 @@ type Passed = (Locks, Result<(), Short>);
 
 /// One pass at `now`: finish what is left of the locks in `locks`, then look for new ones.
 /// An account `closed` says was closed by a lock's time stays off, as the service itself or
-/// an invitee closed it, and so does one it cannot tell that of.
+/// an invitee closed it, and so does one it cannot tell that of. Only a lock of an account of
+/// `whose` is taken over.
 ///
 /// A clock that was set back keeps nobody out: what was recorded by the later one is brought
 /// back to `now` first, so a lock that falls after it is met and no hold lasts longer for it.
@@ -127,7 +133,7 @@ pub(crate) async fn passed(
     locks: Locks,
     server: &impl Locking,
     keeping: &impl Keeping,
-    closed: impl Fn(&str, u64) -> Option<bool>,
+    (whose, closed): (&Whose, impl Fn(&str, u64) -> Option<bool>),
 ) -> Passed {
     let locks = locks.pruned(now);
     let latest = (now.saturating_sub(FRESH_FOR), now.saturating_add(HELD_FOR));
@@ -135,7 +141,7 @@ pub(crate) async fn passed(
     if ended.is_err() {
         return (locks, ended);
     }
-    let (mut locks, mut ended) = finished(now, locks, server, keeping, &closed).await;
+    let (mut locks, mut ended) = finished(now, locks, server, keeping, (whose, &closed)).await;
     if ended.is_ok() && !locks.reconciled {
         (locks, ended) = reconciled(now, locks, server, keeping).await;
     }
@@ -174,7 +180,8 @@ pub(crate) async fn passed(
         if locks.seen.holds(entry.number, entry.at) {
             continue;
         }
-        if newest.get(entry.account.as_str()) == Some(&(entry.number, place)) {
+        let last = newest.get(entry.account.as_str()) == Some(&(entry.number, place));
+        if last && whose.include(&entry.account) {
             (locks, ended) = met(now, locks, entry, server, keeping, &closed).await;
         } else {
             locks = locks.looked_at((entry.number, entry.at), None);
@@ -342,22 +349,38 @@ async fn kept(locks: Locks, keeping: &impl Keeping) -> Passed {
 
 /// Every lock in `locks` something is left to do for carried on: one seen or about to be held
 /// is held or given up, and one whose time is over at `now` is lifted. Each is taken as it
-/// stands when its turn comes.
+/// stands when its turn comes. Of an account that is none of `whose` a hold is finished, and
+/// anything less let go of.
 async fn finished(
     now: u64,
     mut locks: Locks,
     server: &impl Locking,
     keeping: &impl Keeping,
-    closed: &impl Fn(&str, u64) -> Option<bool>,
+    (whose, closed): (&Whose, &impl Fn(&str, u64) -> Option<bool>),
 ) -> Passed {
     for lock in locks.unfinished() {
-        let lock = locks.left(&lock.account).unwrap_or(lock);
+        let mut lock = locks.left(&lock.account).unwrap_or(lock);
         if matches!(lock.standing, Standing::Held(_)) && lock.until > now {
             continue;
         }
         let read = server.account_of(&lock.account).await;
         if let Some(short) = read.as_ref().err().copied().and_then(Short::of) {
             return (locks, Err(short));
+        }
+        if !whose.include(&lock.account) {
+            let Some(standing) = held_already(&lock, &read) else {
+                let ended;
+                (locks, ended) =
+                    renewed(&locks, locks.clone().without(&lock.account), keeping).await;
+                if ended.is_err() {
+                    return (locks, ended);
+                }
+                continue;
+            };
+            if matches!(standing, Standing::Held(_)) && lock.until > now {
+                continue;
+            }
+            lock.standing = standing;
         }
         let closed = closed(&lock.account, lock.at);
         let ended;
@@ -367,6 +390,22 @@ async fn finished(
         }
     }
     (locks, Ok(()))
+}
+
+/// How `lock` stands where nothing may be taken over any more, by what was `read` of its account:
+/// as a hold where that was written to the account, as it is where that is not known, and nothing
+/// where nothing was written.
+fn held_already(lock: &Lock, read: &Result<Option<Account>, Not>) -> Option<Standing> {
+    match &lock.standing {
+        Standing::Taking(aside) | Standing::Away(aside) => match read {
+            Ok(Some(account)) if answers_for(account, &lock.account) => {
+                unanswered(&account.policy).then(|| Standing::Held(aside.clone()))
+            }
+            _ => Some(lock.standing.clone()),
+        },
+        Standing::Held(_) => Some(lock.standing.clone()),
+        _ => None,
+    }
 }
 
 /// Whether the server answered for the account `id` names.

@@ -15,8 +15,13 @@ use crate::media::{Account, By, Server, normalised};
 /// Where an invitation stands, in the terms the page answers in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// Open, made for the account called this.
-    Open(String),
+    /// Open.
+    Open {
+        /// The name of the account it is for.
+        name: String,
+        /// Whether a password can be chosen with it, or it can only be declined.
+        takes_a_password: bool,
+    },
     /// Declined just now.
     Declined,
     /// Declined before.
@@ -47,7 +52,10 @@ pub(crate) struct On<'a> {
 /// Where the invitation the secret `token` opens stands at `now`, from what is on record.
 pub(crate) fn standing(token: &TokenHash, now: u64, on: &On<'_>) -> Standing {
     match open(token, now, on) {
-        Ok(invitation) => Standing::Open(invitation.name.clone()),
+        Ok(invitation) => Standing::Open {
+            name: invitation.name.clone(),
+            takes_a_password: invitation.takes_a_password(),
+        },
         Err(standing) => standing,
     }
 }

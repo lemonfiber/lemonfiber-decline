@@ -38,6 +38,14 @@ pub(crate) struct Asked<'a> {
 pub(crate) enum Said<'a> {
     /// That a password may be chosen.
     Asked(Asked<'a>),
+    /// That the invitation `token` opens, for the account called `name`, can be declined, where no
+    /// password can be chosen with it.
+    Offered {
+        /// The invitation's secret, as the address holds it.
+        token: &'a str,
+        /// Who the invitation is for.
+        name: &'a str,
+    },
     /// That the password of the account called this was set.
     Chosen(String),
     /// Where the invitation stands, where it is not open.
@@ -52,6 +60,16 @@ pub(crate) enum Said<'a> {
 pub(crate) fn page(said: &Said<'_>) -> String {
     let (heading, body) = match said {
         Said::Asked(asked) => ("Choose your password", form(asked)),
+        Said::Offered { token, name } => (
+            "You were invited",
+            format!(
+                "<p>You were invited to watch films and series in this household, as \
+                 <strong>{}</strong>. This invitation doesn't let you choose a password. If you \
+                 want to join, ask whoever sent the invitation for a new one.</p>\n{}",
+                escaped(name),
+                refusing(token)
+            ),
+        ),
         Said::Chosen(name) => (
             "Your password is set",
             format!(
@@ -83,7 +101,7 @@ pub(crate) fn page(said: &Said<'_>) -> String {
 /// The heading and the words for an invitation that stands as `standing`.
 fn stands(standing: &Standing) -> (&'static str, String) {
     let (heading, words) = match standing {
-        Standing::Open(_) | Standing::NoLongerOpen => (
+        Standing::Open { .. } | Standing::NoLongerOpen => (
             "This invitation is no longer open",
             "If you already chose a password, sign in with it at the address in your invitation. \
              If not, ask whoever sent the invitation for a new one.",
@@ -114,10 +132,10 @@ fn stands(standing: &Standing) -> (&'static str, String) {
     (heading, paragraph(words))
 }
 
-/// The form a password is chosen with, and the one that declines.
+/// The form a password is chosen with, and what declines.
 fn form(asked: &Asked<'_>) -> String {
     let name = escaped(asked.name);
-    let action = PAGE.replace("{token}", &escaped(asked.token));
+    let action = action(asked.token);
     let least = asked.least;
     let network = if asked.encrypted {
         "What you type on this page is sent encrypted."
@@ -168,14 +186,27 @@ fn form(asked: &Asked<'_>) -> String {
          <input id=\"again\" name=\"again\" type=\"password\" \
          autocomplete=\"new-password\"{invalid} required>\n\
          <p>You also use this name and password on your television.</p>\n\
-         <button type=\"submit\">Choose this password</button>\n</form>\n\
-         <section aria-labelledby=\"no\">\n<h2 id=\"no\">Don't want this?</h2>\n\
+         <button type=\"submit\">Choose this password</button>\n</form>\n{}",
+        refusing(asked.token)
+    )
+}
+
+/// What declines the invitation `token` opens.
+fn refusing(token: &str) -> String {
+    let action = action(token);
+    format!(
+        "<section aria-labelledby=\"no\">\n<h2 id=\"no\">Don't want this?</h2>\n\
          <p>Declining closes this invitation and the account made for it. Whoever invited you \
          will see that you declined.</p>\n\
          <form method=\"post\" action=\"{action}/decline\">\
          <button type=\"submit\" class=\"quiet\">Decline the invitation</button></form>\n\
          </section>"
     )
+}
+
+/// Where the page of the invitation `token` opens is, as an address in it is written.
+fn action(token: &str) -> String {
+    PAGE.replace("{token}", &escaped(token))
 }
 
 /// One paragraph of text this service wrote.

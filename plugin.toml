@@ -29,7 +29,8 @@ posture       = "confined"
 replaces      = "decline"
 provides      = ["invite.decline"]
 contract      = 8081
-speaks        = ["invite.decline@1.1"]
+speaks        = ["invite.decline@1.2"]
+offers        = { "invite.decline@1" = { operations = ["apply_invitations", "claim", "claims", "held", "hold", "lapses", "locks", "page", "refusals"] } }
 
 [[proof]]
 id      = "decline.health-names-its-key"

@@ -83,6 +83,7 @@ fn table() -> Table {
             lapses: 2_000,
             sealed: None,
             code: false,
+            keep: false,
         }],
     )
 }
@@ -195,7 +196,10 @@ fn an_invitation_somebody_chose_a_password_with_is_used() {
 fn an_open_invitation_names_the_account_it_was_made_for() {
     assert_eq!(
         stands("token", 1_500, &Refusals::default()),
-        Standing::Open("Ana".to_owned())
+        Standing::Open {
+            name: "Ana".to_owned(),
+            takes_a_password: false,
+        }
     );
 }
 

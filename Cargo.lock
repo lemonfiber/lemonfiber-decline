@@ -774,7 +774,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "lemonfiber-adapter-kit"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "async-trait",
  "axum",
@@ -797,8 +797,9 @@ dependencies = [
 [[package]]
 name = "lemonfiber-bundle"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
+ "lemonfiber-contract",
  "lemonfiber-manifest",
  "lemonfiber-platform",
  "ring",
@@ -810,7 +811,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-bundled"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "include_dir",
  "lemonfiber-bundle",
@@ -823,7 +824,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-conformance"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "async-trait",
  "lemonfiber-contract",
@@ -837,7 +838,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-contract"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "async-trait",
  "lemonfiber-ports",
@@ -875,7 +876,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-error"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "schemars",
  "serde",
@@ -884,7 +885,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-manifest"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "schemars",
  "serde",
@@ -896,7 +897,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-pinned"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "axum",
  "futures-util",
@@ -913,7 +914,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-platform"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "libc",
  "rustix",
@@ -924,7 +925,7 @@ dependencies = [
 [[package]]
 name = "lemonfiber-plugin"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "lemonfiber-bundle",
  "lemonfiber-bundled",
@@ -943,13 +944,14 @@ dependencies = [
 [[package]]
 name = "lemonfiber-ports"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "async-trait",
  "base64",
  "lemonfiber-error",
  "lemonfiber-manifest",
  "lemonfiber-platform",
+ "lemonfiber-words",
  "regex",
  "regex-syntax",
  "ring",
@@ -965,10 +967,21 @@ dependencies = [
 [[package]]
 name = "lemonfiber-random"
 version = "0.19.2"
-source = "git+https://github.com/lemonfiber/lemonfiber?rev=f72605ee9635e13b9a8c7753cd4dac2e9514b293#f72605ee9635e13b9a8c7753cd4dac2e9514b293"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
 dependencies = [
  "getrandom 0.4.4",
  "lemonfiber-ports",
+]
+
+[[package]]
+name = "lemonfiber-words"
+version = "0.19.2"
+source = "git+https://github.com/lemonfiber/lemonfiber?rev=7f77f25f667138d4e25648f2072005c98fbbb9bd#7f77f25f667138d4e25648f2072005c98fbbb9bd"
+dependencies = [
+ "lemonfiber-error",
+ "lunarlight-shown",
+ "schemars",
+ "serde",
 ]
 
 [[package]]
@@ -1000,6 +1013,34 @@ name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
+
+[[package]]
+name = "lunarlight-lines"
+version = "0.0.0"
+source = "git+https://github.com/nightworksio/lunarlight?rev=3a4e75ec4591042bea97911ae6e676106ceedb0a#3a4e75ec4591042bea97911ae6e676106ceedb0a"
+dependencies = [
+ "lunarlight-said",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "lunarlight-said"
+version = "0.0.0"
+source = "git+https://github.com/nightworksio/lunarlight?rev=3a4e75ec4591042bea97911ae6e676106ceedb0a#3a4e75ec4591042bea97911ae6e676106ceedb0a"
+
+[[package]]
+name = "lunarlight-shown"
+version = "0.0.0"
+source = "git+https://github.com/nightworksio/lunarlight?rev=3a4e75ec4591042bea97911ae6e676106ceedb0a#3a4e75ec4591042bea97911ae6e676106ceedb0a"
+dependencies = [
+ "lunarlight-lines",
+ "lunarlight-unicode",
+]
+
+[[package]]
+name = "lunarlight-unicode"
+version = "0.0.0"
+source = "git+https://github.com/nightworksio/lunarlight?rev=3a4e75ec4591042bea97911ae6e676106ceedb0a#3a4e75ec4591042bea97911ae6e676106ceedb0a"
 
 [[package]]
 name = "matchit"
@@ -1909,6 +1950,12 @@ name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
 
 [[package]]
 name = "untrusted"

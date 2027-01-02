@@ -220,6 +220,7 @@ fn table(issued: u64, lapses: u64, code: bool, sealed: Option<String>) -> Table 
         lapses,
         sealed,
         code,
+        keep: false,
     };
     Table::of(LEAST, vec![invitation])
 }
@@ -583,12 +584,11 @@ async fn a_media_server_that_falls_silent_midway_never_costs_the_invitation_unsa
 #[tokio::test]
 async fn an_invitation_whose_secret_opens_no_password_is_not_open() {
     let ana = Invited::new("unsealed");
-    for sealed in [None, Some("nothing sealed".to_owned())] {
-        let unopened = table(ana.issued, ana.issued + 7_200, false, sealed);
-        ana.config.write(File::Table, &unopened.written());
+    let unopened = Some("nothing sealed".to_owned());
+    let unopened = table(ana.issued, ana.issued + 7_200, false, unopened);
+    ana.config.write(File::Table, &unopened.written());
 
-        assert!(ana.chooses(&MINE).await.contains(SHUT));
-    }
+    assert!(ana.chooses(&MINE).await.contains(SHUT));
     assert_eq!(ana.asked(), [] as [&str; 0]);
 }
 

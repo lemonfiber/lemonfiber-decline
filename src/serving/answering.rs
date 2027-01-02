@@ -31,8 +31,17 @@ pub(super) struct Typed {
     again: String,
 }
 
-/// The name of whom the open invitation `token` opens is for and the fewest characters their
-/// password may have, or what to say instead.
+/// An open invitation, as its page needs it.
+struct Open {
+    /// Who it is for.
+    name: String,
+    /// The fewest characters their password may have.
+    least: u32,
+    /// Whether a password can be chosen with it.
+    takes_a_password: bool,
+}
+
+/// The open invitation `token` opens, or what to say instead.
 ///
 /// Where something is sent, `from` is whose it counts against: the invitation's own where the
 /// secret is one of the table, so nobody else uses that up, and otherwise the sender's.
@@ -44,7 +53,7 @@ async fn asked(
     service: &Service,
     token: &str,
     from: Option<SocketAddr>,
-) -> Result<(String, u32), Said<'static>> {
+) -> Result<Open, Said<'static>> {
     let records = Records(&service.settings.config);
     let hash = TokenHash::of(token);
     let table = records.table().await;
@@ -76,7 +85,14 @@ async fn asked(
         claims: &claims,
     };
     match standing(&hash, now(), &on) {
-        Standing::Open(name) => Ok((name, table.least)),
+        Standing::Open {
+            name,
+            takes_a_password,
+        } => Ok(Open {
+            name,
+            least: table.least,
+            takes_a_password,
+        }),
         standing => Err(Said::Standing(standing)),
     }
 }
@@ -96,19 +112,28 @@ pub(super) async fn shown(
     Path(token): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    match asked(&service, &token, None).await {
-        Ok((name, least)) => answer(
-            StatusCode::OK,
-            &Said::Asked(Asked {
-                token: &token,
-                name: &name,
-                least,
-                encrypted: encrypted(&headers),
-                wrong: None,
-            }),
-        ),
-        Err(said) => said.into_response(),
+    let open = match asked(&service, &token, None).await {
+        Ok(open) => open,
+        Err(said) => return said.into_response(),
+    };
+    if !open.takes_a_password {
+        return offered(&token, &open.name);
     }
+    answer(
+        StatusCode::OK,
+        &Said::Asked(Asked {
+            token: &token,
+            name: &open.name,
+            least: open.least,
+            encrypted: encrypted(&headers),
+            wrong: None,
+        }),
+    )
+}
+
+/// The page of an invitation that can only be declined.
+fn offered(token: &str, name: &str) -> Response {
+    answer(StatusCode::OK, &Said::Offered { token, name })
 }
 
 /// Choose the password typed for the account of the invitation `token` opens.
@@ -119,10 +144,17 @@ pub(super) async fn password(
     headers: HeaderMap,
     request: Request,
 ) -> Response {
-    let (name, least) = match asked(&service, &token, Some(from)).await {
+    let Open {
+        name,
+        least,
+        takes_a_password,
+    } = match asked(&service, &token, Some(from)).await {
         Ok(open) => open,
         Err(said) => return said.into_response(),
     };
+    if !takes_a_password {
+        return offered(&token, &name);
+    }
     let asking = Bounds::household().asking;
     let read = tokio::time::timeout(asking, Form::<Typed>::from_request(request, &()));
     let Ok(read) = read.await else {
