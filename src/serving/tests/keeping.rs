@@ -303,7 +303,8 @@ async fn an_invitation_without_a_password_can_only_be_declined() {
             assert!(shown.contains(DECLINABLE) && !shown.contains("<input"));
             let typed = house.sees("POST", "/invitation/token/password").await;
             assert!(typed.contains(DECLINABLE));
-            let claimed = house.core().claim("token", "a password long enough").await;
+            let wanted: String = ('a'..='p').collect();
+            let claimed = house.core().claim("token", &wanted).await;
             assert_eq!(claimed.ok(), Some(Claiming::NotOpen));
             assert_eq!(house.off(), Some(false));
 
